@@ -61,6 +61,8 @@ python -m pip install opencv-python mediapipe
 | 三題問完，結果送給 C2 | `python gesture_recognizer.py ask --event-id e001` |
 | 等待 `/start` 指令再提問（port 8001） | `python gesture_recognizer.py server` |
 
+要和 C2 一起跑完整流程（語音用模擬），請到 `c2_event_report` 執行 `python run_flow.py`，說明見 `c2_event_report/README.md`。
+
 其他選項：`--seconds 15`（每題觀察秒數）、`--source 影片檔或串流網址`、`--no-voice`（不唸問題）、`--no-window`（不顯示畫面）。開鏡頭時在畫面上按 `q` 可以跳過該題。
 
 ## 串接介面

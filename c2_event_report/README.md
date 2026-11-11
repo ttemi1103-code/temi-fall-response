@@ -63,6 +63,26 @@ Python 3.9 以上，只用標準函式庫，不需安裝套件。
 | `event_reporter.py` | 主程式：接收資料、判斷緊急程度、產生摘要、通知聯絡人、等「已查看」、送撥打指令給 Temi |
 | `mock_temi.py` | 假的 Temi：接收撥打指令，幾秒後回報接通或沒接 |
 | `send_test_event.py` | 模擬 A 組、B 組、C1 傳送資料 |
+| `run_flow.py` | C1＋C2 串接測試：一個指令跑完整個流程（語音打字模擬、肢體用鏡頭） |
+
+## C1＋C2 串接測試（`run_flow.py`）
+
+一個指令跑完整個流程，C2 和假 Temi 會自動在背景啟動：
+
+```text
+模擬 A 組送跌倒資料 → 模擬 B 組語音（Temi 唸問題，你打字當長者回答，直接按 Enter = 沒回應）
+   ├ 有回應 → C1 開鏡頭問三題 → 結果送給 C2 → C2 傳摘要 → 時限內按 Enter = 已查看；不按 = Temi 撥打
+   └ 沒回應 → C2 直接請 Temi 撥打
+```
+
+| 想做的事 | 指令 |
+|---|---|
+| 語音打字模擬 ＋ C1 開鏡頭 | `python run_flow.py` |
+| 不開鏡頭，肢體結果也用打字模擬 | `python run_flow.py --no-camera` |
+| 縮短等「已查看」的時間 | `python run_flow.py --ack-timeout 10` |
+| 假 Temi 第一位沒接 | `python run_flow.py --temi first_no_answer` |
+
+C1 開鏡頭需要先安裝 `opencv-python`、`mediapipe`（見 `c1_gesture/README.md`）。
 
 ## 執行方式
 
@@ -128,6 +148,7 @@ C2 送給 Temi 的撥打指令：
 | 項目 | 狀態 |
 |---|---|
 | 接收 A 組、B 組、C1 資料 | ✅ 完成 |
+| C1＋C2 串接（`run_flow.py`） | ✅ 打字模擬測過（已查看、未查看、無語音）；⚠️ 開鏡頭版本待實測 |
 | 緊急程度判斷與中文摘要 | ✅ 完成 |
 | 無語音回應直接撥打 | ✅ 完成，用假 Temi 測過 |
 | 「已查看」連結與逾時撥打 | ✅ 完成；⚠️ 聯絡人手機須和 C2 在同一網路才點得到 |
