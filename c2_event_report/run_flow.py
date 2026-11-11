@@ -6,8 +6,9 @@ C1 ＋ C2 串接測試：一個指令跑完整個流程（語音用模擬，肢�
     2. 模擬 B 組：Temi 問語音問題，你在終端機打字當作長者的回答（直接按 Enter = 沒回應）
     3. 有語音回應 → C1 開鏡頭問三題（舉雙手／動腳／要不要打電話），結果送給 C2
        無語音回應 → 不做肢體確認，C2 直接請 Temi 撥打
-    4. C2 判斷緊急程度、傳送摘要；有語音時等聯絡人「已查看」，逾時就請 Temi 撥打
+    4. C2 判斷緊急程度、傳送摘要；有語音時在終端機模擬聯絡人回覆（y = 已查看），逾時就請 Temi 撥打
        （Temi 用 mock_temi.py 的假 Temi，會自動回報接通或沒接）
+    5. 印出最終結果，並存成 results/<事件編號>.json
 
 使用方式（在 c2_event_report 資料夾執行）：
     python run_flow.py                     # 語音打字模擬 + C1 開鏡頭
@@ -92,18 +93,27 @@ def fake_gesture() -> dict:
 
 
 def wait_for_ack(event_id: str, timeout: int):
-    print(f"\n========== 等待聯絡人查看（{timeout} 秒）==========")
-    print(f"在 {timeout} 秒內按 Enter（或用瀏覽器打開 {C2_URL}/ack?event_id={event_id}）= 聯絡人已查看")
-    print("不按 = 聯絡人沒查看，時間到 Temi 會主動撥打")
+    print(f"\n========== 模擬聯絡人（{timeout} 秒內回覆）==========")
+    print("聯絡人收到摘要了嗎？輸入 y 再按 Enter = 已查看")
+    print(f"不輸入（或輸入 n）= 沒查看，{timeout} 秒後 Temi 會主動撥打")
 
     def reader():
-        try:
-            input()
-        except EOFError:
-            return
-        print(f"[聯絡人] {c2.handle_ack(event_id)}")
+        while True:
+            ans = ask_input("聯絡人回覆：> ").lower()
+            if ans == "y":
+                print(f"[聯絡人] {c2.handle_ack(event_id)}")
+                return
+            if ans in ("n", ""):
+                if ans == "n":
+                    print("[聯絡人] 沒有查看，等時間到由 Temi 撥打")
+                return
 
     threading.Thread(target=reader, daemon=True).start()
+
+
+def finish(event_id: str):
+    print("\n" + c2.format_result(event_id))
+    print(f"結果已存檔：{c2.save_result(event_id)}")
 
 
 def wait_until_done(event_id: str, limit: float):
@@ -129,6 +139,7 @@ def main():
     args = ap.parse_args()
 
     c2.CONFIG["ACK_TIMEOUT_SEC"] = args.ack_timeout
+    c2.CONFIG["ACK_LINK"] = False          # 不用網址，改在終端機模擬聯絡人回覆
     c1.CONFIG["C2_URL"] = C2_URL
     if args.no_voice:
         c1.CONFIG["VOICE"] = False
@@ -149,7 +160,7 @@ def main():
         # 3b. 無語音回應：C2 已直接撥打，等假 Temi 回報
         print("\n→ 無語音回應：不做肢體確認，C2 直接請 Temi 撥打")
         wait_until_done(event_id, mock_temi.RING_SECONDS * len(c2.CONFIG["TEMI_CONTACTS"]) + 5)
-        print("\n########## 流程結束 ##########")
+        finish(event_id)
         return
 
     # 3a. 有語音回應：C1 肢體確認，結果送給 C2
@@ -163,7 +174,7 @@ def main():
     # 4. C2 已送出摘要，等「已查看」
     wait_for_ack(event_id, args.ack_timeout)
     wait_until_done(event_id, args.ack_timeout + mock_temi.RING_SECONDS * len(c2.CONFIG["TEMI_CONTACTS"]) + 5)
-    print("\n########## 流程結束 ##########")
+    finish(event_id)
 
 
 if __name__ == "__main__":

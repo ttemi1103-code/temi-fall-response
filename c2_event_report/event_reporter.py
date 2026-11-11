@@ -57,6 +57,10 @@ CONFIG = {
     "LONG_LIE_MINUTES": int(os.getenv("LONG_LIE_MINUTES", "5")),
     # 摘要裡「已查看」連結的網址開頭；聯絡人手機要連得到，請改成 C2 電腦的區網 IP
     "PUBLIC_URL": os.getenv("PUBLIC_URL", "http://127.0.0.1:8000"),
+    # 摘要裡要不要附「已查看」連結（0 = 不附，改由其他方式回報已查看，例如 run_flow.py 的終端機模擬）
+    "ACK_LINK": os.getenv("ACK_LINK", "1") == "1",
+    # 最終結果存檔的資料夾
+    "RESULT_DIR": os.getenv("RESULT_DIR", os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")),
     # 緊急聯絡人
     "CONTACT_NAME": os.getenv("CONTACT_NAME", "家屬"),
     "CONTACT_EMAIL": os.getenv("CONTACT_EMAIL", ""),
@@ -336,6 +340,53 @@ def ack_url(event_id: str) -> str:
 
 
 # ============================================================
+# 最終結果：記錄每個事件的處理經過，流程結束後輸出、存檔
+# ============================================================
+# {event_id: {...}}
+RESULTS: dict[str, dict] = {}
+
+
+def record(event_id: str, **fields) -> None:
+    RESULTS.setdefault(event_id, {"event_id": event_id, "call_log": []}).update(fields)
+
+
+def log_call(event_id: str, text: str) -> None:
+    RESULTS.setdefault(event_id, {"event_id": event_id, "call_log": []})["call_log"].append(text)
+
+
+def format_result(event_id: str) -> str:
+    r = RESULTS.get(event_id)
+    if r is None:
+        return f"找不到事件 {event_id} 的結果"
+    lines = [
+        "==================== 最終結果 ====================",
+        f"事件編號：{event_id}",
+        f"跌倒時間：{r.get('fall_time', '未取得')}",
+        f"跌倒位置：{r.get('location', '未取得')}",
+        f"語音回應：{r.get('speech', '無')}",
+        f"肢體確認：{r.get('gesture', '未進行')}",
+        f"緊急程度：{r.get('status', '')}",
+        f"判斷依據：{'；'.join(r.get('reasons', []))}",
+        f"處理方式：{r.get('action_text', '')}",
+        f"聯絡人查看：{r.get('ack', '')}",
+        f"Temi 撥打：{r.get('call', '未撥打')}",
+    ]
+    for c in r.get("call_log", []):
+        lines.append(f"  - {c}")
+    lines.append("=" * 50)
+    return "\n".join(lines)
+
+
+def save_result(event_id: str) -> str:
+    """把最終結果存成 results/<事件編號>.json，回傳檔案路徑"""
+    os.makedirs(CONFIG["RESULT_DIR"], exist_ok=True)
+    path = os.path.join(CONFIG["RESULT_DIR"], f"{event_id}.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(RESULTS.get(event_id, {}), f, ensure_ascii=False, indent=2)
+    return path
+
+
+# ============================================================
 # 4. 通知緊急聯絡人（多管道，有設定才送）
 # ============================================================
 def notify_console(subject: str, body: str) -> bool:
@@ -415,6 +466,7 @@ def handle_ack(event_id: str) -> str:
             return "已超過確認時限，Temi 已主動撥打給聯絡人。"
         rec["acked"] = True
         rec["timer"].cancel()
+    record(event_id, ack="已查看", call="未撥打（由聯絡人決定後續處理）")
     print(f"[查看] 事件 {event_id}：聯絡人已查看摘要，由聯絡人決定後續處理")
     return "已確認收到通知。請自行聯繫長者，或遠端連線 Temi 查看狀況。"
 
@@ -425,6 +477,7 @@ def ack_timeout(event_id: str) -> None:
         if rec is None or rec["acked"]:
             return
         rec["called"] = True
+    record(event_id, ack=f"未查看（{CONFIG['ACK_TIMEOUT_SEC']} 秒內沒有回覆）")
     print(f"[查看] 事件 {event_id}：{CONFIG['ACK_TIMEOUT_SEC']} 秒內未查看，請 Temi 主動撥打")
     start_calling(event_id, rec["summary"], "聯絡人未查看摘要")
 
@@ -469,7 +522,13 @@ def call_contact_via_temi(event_id: str, index: int) -> str:
 def start_calling(event_id: str, summary: str, reason: str) -> str:
     CALLS[event_id] = {"index": 0, "summary": summary, "done": False}
     called = call_contact_via_temi(event_id, 0)
-    if not called:
+    if called:
+        record(event_id, call=f"撥打中（{called}）")
+        log_call(event_id, f"撥打給「{called}」（原因：{reason}）")
+    else:
+        CALLS[event_id]["done"] = True
+        record(event_id, call="Temi 無法撥出")
+        log_call(event_id, "Temi 無法撥出，已再次通知聯絡人")
         notify_contacts("⚠️ 跌倒事件：Temi 無法撥打",
                         summary + f"\n\n‼️ {reason}，但 Temi 無法撥出，請立即自行聯繫長者或撥打 119。")
     return called
@@ -486,15 +545,20 @@ def handle_call_status(d: dict) -> dict:
 
     if status == "connected":
         print(f"[Temi] 事件 {event_id}：已與「{contact}」接通視訊")
+        record(event_id, call=f"已與「{contact}」接通")
+        log_call(event_id, f"「{contact}」接通")
         rec["done"] = True
         return {"event_id": event_id, "message": "已接通"}
 
     print(f"[Temi] 事件 {event_id}：「{contact}」未接通（{status}）")
+    log_call(event_id, f"「{contact}」未接通（{status}）")
     rec["index"] += 1
     next_contact = call_contact_via_temi(event_id, rec["index"])
     if next_contact:
+        log_call(event_id, f"改撥給「{next_contact}」")
         return {"event_id": event_id, "message": f"改撥給 {next_contact}"}
 
+    record(event_id, call="所有聯絡人都未接通，已再次通知")
     rec["done"] = True
     notify_contacts(
         "⚠️ 跌倒事件：Temi 撥打無人接聽",
@@ -512,17 +576,33 @@ def process_incident(inc: Incident) -> dict:
     inc.processed = True
     first = CONFIG["TEMI_CONTACTS"][0] if CONFIG["TEMI_CONTACTS"] else "聯絡人"
 
+    # 記錄給最終結果用（摘要裡的語音、肢體那兩行）
+    pick = lambda prefix: next((l.split("：", 1)[1] for l in summary.splitlines() if l.startswith(prefix)), "")
+    record(
+        inc.event_id,
+        fall_time=f"{inc.fall.fall_time:%Y-%m-%d %H:%M:%S}" if inc.fall else "未取得",
+        location=inc.fall.location if inc.fall else "未取得",
+        speech=pick("語音回應") or "無",
+        gesture=pick("肢體確認") or "未進行（無語音回應）",
+        status=a.status.value,
+        reasons=a.reasons,
+        summary=summary,
+    )
+
     if a.direct_call:
+        record(inc.event_id, action="direct_call", action_text="無語音回應，直接請 Temi 撥打", ack="不適用")
         notify_contacts(f"跌倒事件通知（{a.status.value}）",
                         summary + f"\n\n📞 長者無語音回應，Temi 正在撥打給「{first}」，請留意來電。")
         called = start_calling(inc.event_id, summary, "長者無語音回應")
         action = "direct_call"
     else:
+        record(inc.event_id, action="wait_ack", action_text="傳送摘要，等待聯絡人查看", ack="等待中")
         wait_for_ack(inc.event_id, summary)
+        how = (f"👉 請點此確認已查看：{ack_url(inc.event_id)}" if CONFIG["ACK_LINK"]
+               else "👉 請回覆確認已查看")
         notify_contacts(
             f"跌倒事件通知（{a.status.value}）",
-            summary + f"\n\n👉 請點此確認已查看：{ack_url(inc.event_id)}"
-                      f"\n若 {CONFIG['ACK_TIMEOUT_SEC']} 秒內未確認，Temi 將主動撥打給「{first}」。",
+            summary + f"\n\n{how}\n若 {CONFIG['ACK_TIMEOUT_SEC']} 秒內未確認，Temi 將主動撥打給「{first}」。",
         )
         called = ""
         action = "wait_ack"
