@@ -110,6 +110,8 @@ PARAMS = {
     "GUARD_SHOULDER_RATIO": 0.45, # 手掌距離對側肩膀小於此值算扶著肩膀
     "GUARD_HIP_RATIO": 0.35,      # 手掌距離腰臀小於此值算扶著腰臀
     "GUARD_ELBOW_MAX_DEG": 150, # 手肘角度要小於此值（彎曲），排除手自然垂下
+    "GUARD_HIP_ELBOW_MAX_DEG": 130,  # 扶腰：手肘要彎得更明顯
+    "GUARD_HIP_ELBOW_OUT": 1.4,      # 扶腰：手肘離身體中線至少「半個肩寬 × 此值」（手肘往外張）
     "GUARD_HOLD_SEC": 2.0,      # 要維持幾秒
     "GUARD_GAP_SEC": 0.4,       # 中間短暫中斷（抖動、某幾幀看不到）不超過此秒數，不重新計時
     # --- 受傷觀察：單手不動 ---
@@ -531,8 +533,17 @@ class InjuryObserver:
         w = lm.get(wrist_id) if self._ok(lm.get(wrist_id)) else hand
         if angle_deg(s, e, w) > self.p["GUARD_ELBOW_MAX_DEG"]:
             return None                                               # 手臂打直（自然垂下），不算
+        elbow_angle = angle_deg(s, e, w)
+        # 手肘往外張開的程度：手肘離身體中線的距離（以半個肩寬為單位）；手放腿上、自然垂下時約 1
+        ls, rs = lm[L_SHOULDER], lm[R_SHOULDER]
+        center, axis = mid(ls, rs), unit(sub(ls, rs))
+        elbow_out = abs(dot(sub(e, center), axis)) / (shoulder_w / 2)
+        hip_ok = (elbow_angle <= self.p["GUARD_HIP_ELBOW_MAX_DEG"]
+                  and elbow_out >= self.p["GUARD_HIP_ELBOW_OUT"])
         best, best_score = None, 1.0
         for target_id, code, ratio_key in GUARD_TARGETS[wrist_id]:
+            if ratio_key == "GUARD_HIP_RATIO" and not hip_ok:
+                continue                                              # 扠腰要手肘彎、往外張
             tg = lm.get(target_id)
             if self._ok(tg):
                 score = norm(sub(hand, tg)) / shoulder_w / self.p[ratio_key]   # < 1 代表在門檻內
@@ -958,6 +969,11 @@ def fake_pose(t: float, yaw: float = 0.0, pitch: float = 0.0, hand_up: bool = Fa
     elif hold == "right_hip":        # 扠腰：手肘往外，手掌貼著腰側
         pts.update({R_ELBOW: (-160, 130), R_WRIST: (-115, 210), R_INDEX: (-75, 245), R_PINKY: (-85, 230)})
         low_vis.add(R_HIP)
+    elif hold == "lap":              # 雙手放在腿上（手肘彎、貼近身體）：不該算扶腰
+        pts.update({L_ELBOW: (85, 170), L_WRIST: (40, 215), L_INDEX: (25, 240), L_PINKY: (35, 238),
+                    R_ELBOW: (-85, 170), R_WRIST: (-40, 215), R_INDEX: (-25, 240), R_PINKY: (-35, 238)})
+    elif hold == "bent_side":        # 手肘微彎垂在身體旁邊：不該算扶腰
+        pts.update({R_ELBOW: (-100, 110), R_WRIST: (-75, 200), R_INDEX: (-62, 238), R_PINKY: (-72, 236)})
     if wave:
         s = math.sin(2 * math.pi * 1.0 * t)
         sign = 1 if wave == "left" else -1
@@ -1105,6 +1121,8 @@ def run_demo():
          ["holding_right_shoulder"]),
         ("坐地上＋右手扶腰", lambda t: fake_pose(t, sitting=True, hold="right_hip" if t > 0.5 else None),
          ["cannot_stand", "holding_right_hip"]),
+        ("坐地上＋雙手放腿上", lambda t: fake_pose(t, sitting=True, hold="lap"), ["cannot_stand"]),
+        ("手肘微彎垂在旁邊", lambda t: fake_pose(t, hold="bent_side"), []),
         ("扶肩只扶一下", lambda t: fake_pose(t, hold="right_shoulder" if 0.5 < t < 1.5 else None), []),
         ("只有右手在動（左手不動）", lambda t: fake_pose(t, wave="right"), ["left_arm_still"]),
         ("躺著＋只有左手在動", lambda t: fake_pose(t, wave="left", lying=True), ["cannot_stand", "right_arm_still"]),
