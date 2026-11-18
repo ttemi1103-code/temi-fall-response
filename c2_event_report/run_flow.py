@@ -15,6 +15,12 @@ C1 ＋ C2 串接測試：一個指令跑完整個流程（語音用模擬，肢�
     python run_flow.py --no-camera         # 不開鏡頭，肢體結果也用打字模擬
     python run_flow.py --ack-timeout 15    # 等「已查看」15 秒
     python run_flow.py --temi first_no_answer   # 假 Temi：第一位沒接、第二位接通（或 no_answer、connected）
+    python run_flow.py --simulate hip      # 全自動：語音、鏡頭都用預設結果（ok／hip／arm／no_voice），不用打字
+    python run_flow.py --simulate ok --ack no   # 全自動，聯絡人沒查看 → 逾時後 Temi 撥打
+
+--simulate 時，C1 以 server 模式在背景啟動（port 8001，鏡頭換成模擬鏡頭），
+本程式像 B 組一樣呼叫 C1 的 POST /start，C1 問完三題後自己把結果 POST 到 C2 的 /gesture，
+和實際部署走一樣的 HTTP 介面。
 
 C2、假 Temi 都在這個程式裡自動啟動，不用另外開終端機。
 """
@@ -42,8 +48,19 @@ C2_URL = f"http://127.0.0.1:{c2.CONFIG['PORT']}"
 VOICE_QUESTIONS = ["你聽得到我嗎？", "你現在感覺怎麼樣？"]
 
 
-def post(path: str, data: dict) -> dict:
-    req = urllib.request.Request(C2_URL + path, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+C1_URL = f"http://127.0.0.1:{c1.CONFIG['PORT']}"
+
+# --simulate 用的預設語音結果（B 組模擬）；鏡頭情境見 c1_gesture 的 SIM_SCENARIOS
+SIM_VOICE = {
+    "ok": "我沒事，可以自己起來",
+    "hip": "我屁股好痛，站不起來",
+    "arm": "右手很痛",
+    "no_voice": "",                     # 沒有語音回應 → 不做肢體確認，直接撥打
+}
+
+
+def post(path: str, data: dict, base: str = C2_URL) -> dict:
+    req = urllib.request.Request(base + path, data=json.dumps(data, ensure_ascii=False).encode("utf-8"),
                                  headers={"Content-Type": "application/json; charset=utf-8"})
     with urllib.request.urlopen(req, timeout=10) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -81,6 +98,41 @@ def simulate_voice(event_id: str) -> bool:
     return responded
 
 
+def simulate_voice_auto(event_id: str, text: str) -> bool:
+    """--simulate：B 組直接給預設結果，不用打字"""
+    print("\n========== 語音確認（B 組，模擬結果）==========")
+    for q in VOICE_QUESTIONS:
+        c1.speak(q)
+    responded = bool(text)
+    print(f"長者回答：{'「' + text + '」' if responded else '（沒有回應）'}")
+    print(f"[B 組] 語音結果：{'有回應' if responded else '無語音回應'}")
+    post("/speech", {"event_id": event_id, "responded": responded, "text": text, "language": "zh-TW"})
+    return responded
+
+
+def start_c1_server(scenario: str):
+    """在背景啟動 C1 的 server 模式，鏡頭換成模擬鏡頭（sim:<情境>）"""
+    c1.CONFIG["SOURCE"] = f"sim:{scenario}"
+    srv = ThreadingHTTPServer(("127.0.0.1", c1.CONFIG["PORT"]), c1.make_handler(show=False))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    time.sleep(0.3)
+
+
+def run_c1_via_http(event_id: str, seconds: float):
+    """像 B 組一樣呼叫 C1 的 /start，C1 問完三題後自己把結果 POST 到 C2 的 /gesture"""
+    reply = post("/start", {"event_id": event_id, "seconds": seconds}, base=C1_URL)
+    print(f"[B 組 → C1] POST {C1_URL}/start → {reply.get('message') or reply}")
+    # 等 C2 真的收到 C1 的結果並處理完（C2 會記錄緊急程度）
+    end = time.monotonic() + seconds * len(c1.QUESTION_ORDER) + 60
+    while time.monotonic() < end:
+        if c2.RESULTS.get(event_id, {}).get("status"):
+            print(f"[C2] 已收到 C1 的肢體確認結果，緊急程度：{c2.RESULTS[event_id]['status']}")
+            return True
+        time.sleep(0.3)
+    print("[C2] 等不到 C1 的結果")
+    return False
+
+
 def fake_gesture() -> dict:
     """不開鏡頭時，用打字模擬 C1 三題的結果"""
     print("（--no-camera：用打字模擬肢體結果）")
@@ -89,7 +141,14 @@ def fake_gesture() -> dict:
     legs = (ask_input("2. 動腳：y=有動 n=沒動（預設 y）> ").lower() or "y") == "y"
     consent = {"y": "nod", "n": "shake_head"}.get(
         ask_input("3. 要打電話嗎：y=點頭 n=搖頭 Enter=沒反應 > ").lower(), "")
-    return {"arms": arms, "legs": legs, "call_consent": consent}
+    # 模擬 C1 鏡頭觀察到的疑似受傷（可多選）
+    codes = {"s": "cannot_stand", "w": "holding_wrist", "sh": "holding_right_shoulder",
+             "h": "holding_right_hip", "l": "left_arm_still", "r": "right_arm_still"}
+    picked = ask_input("4. 疑似受傷（可多選，用逗號隔開）：s=站不起來 w=握著手腕 sh=扶著右肩 "
+                       "h=扶著右腰 l=左手不動 r=右手不動 Enter=沒有 > ").lower()
+    hints = [codes[k.strip()] for k in picked.split(",") if k.strip() in codes]
+    posture = "sitting" if "cannot_stand" in hints else "standing"
+    return {"arms": arms, "legs": legs, "call_consent": consent, "injury_hints": hints, "posture": posture}
 
 
 def wait_for_ack(event_id: str, timeout: int):
@@ -136,6 +195,10 @@ def main():
     ap.add_argument("--temi", default="connected", choices=["connected", "first_no_answer", "no_answer"],
                     help="假 Temi 的接聽情況")
     ap.add_argument("--location", default="客廳", help="模擬的跌倒位置")
+    ap.add_argument("--simulate", choices=list(SIM_VOICE),
+                    help="全自動模擬：語音給預設結果、C1 用模擬鏡頭（ok／hip／arm／no_voice），C1 透過 HTTP 把結果送給 C2")
+    ap.add_argument("--ack", default="yes", choices=["yes", "no"],
+                    help="--simulate 時聯絡人有沒有按「已查看」（no = 逾時後 Temi 撥打）")
     args = ap.parse_args()
 
     c2.CONFIG["ACK_TIMEOUT_SEC"] = args.ack_timeout
@@ -153,6 +216,10 @@ def main():
                    "location": args.location})
     print(f"[A 組] 偵測到跌倒：{args.location}（模擬）")
 
+    if args.simulate:
+        run_simulated(event_id, args)
+        return
+
     # 2. 模擬 B 組
     responded = simulate_voice(event_id)
 
@@ -167,13 +234,41 @@ def main():
     print("\n========== 肢體反應確認（C1）==========")
     if args.no_camera:
         results = fake_gesture()
-        c1.send_to_c2(c1.to_c2_payload(event_id, results))
+        c1.send_to_c2(c1.to_c2_payload(event_id, results, results["injury_hints"], results["posture"]))
     else:
         c1.run_check(args.source, args.seconds, show=True, event_id=event_id)
 
     # 4. C2 已送出摘要，等「已查看」
     wait_for_ack(event_id, args.ack_timeout)
     wait_until_done(event_id, args.ack_timeout + mock_temi.RING_SECONDS * len(c2.CONFIG["TEMI_CONTACTS"]) + 5)
+    finish(event_id)
+
+
+def run_simulated(event_id: str, args):
+    """--simulate：全自動跑完 A → B → C1 → C2 → 聯絡人／Temi"""
+    scenario = args.simulate
+    responded = simulate_voice_auto(event_id, SIM_VOICE[scenario])
+    call_wait = mock_temi.RING_SECONDS * len(c2.CONFIG["TEMI_CONTACTS"]) + 5
+
+    if not responded:
+        print("\n→ 無語音回應：不做肢體確認，C2 直接請 Temi 撥打")
+        wait_until_done(event_id, call_wait)
+        finish(event_id)
+        return
+
+    print(f"\n========== 肢體反應確認（C1，模擬鏡頭：{c1.SIM_SCENARIOS[scenario]['desc']}）==========")
+    start_c1_server(scenario)
+    if not run_c1_via_http(event_id, args.seconds):
+        finish(event_id)
+        return
+
+    print(f"\n========== 模擬聯絡人（{'有' if args.ack == 'yes' else '沒有'}按「已查看」）==========")
+    if args.ack == "yes":
+        time.sleep(1)
+        print(f"[聯絡人] {c2.handle_ack(event_id)}")
+    else:
+        print(f"等 {args.ack_timeout} 秒，逾時後 Temi 會主動撥打")
+    wait_until_done(event_id, args.ack_timeout + call_wait)
     finish(event_id)
 
 

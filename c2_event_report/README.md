@@ -35,6 +35,14 @@ Temi 跌倒監測與應變系統的**事件回報**。整合 A 組（跌倒時�
 
 跌倒超過 5 分鐘：需關注升為緊急、安全升為需關注。
 
+**C1 的疑似受傷提示**（`injury_hints`，例如站不起來、扶著腰、握著手腕、單手不動）和上表「手或腳無法活動」一起算項目數：
+
+- 1 項 → ⚠️ 需關注；2 項以上，或「提到不適」再加 1 項 → 🚨 緊急。
+- 「只能舉起右手」和「左手臂幾乎沒動」是同一件事，只算 1 項。
+- 摘要多一行「疑似受傷：…（鏡頭觀察，僅供參考，非診斷）」和「目前姿勢」。
+- 疑似髖部或腰椎受傷（站不起來、扶著腰臀）時，建議會加上「請提醒長者不要勉強起身，等待協助」。
+- 和緊急程度一樣，**只影響摘要，不改變要不要撥打**。
+
 ## 事件摘要範例
 
 ```text
@@ -103,6 +111,19 @@ Temi 撥打：已與「兒子」接通
 |---|---|
 | 語音打字模擬 ＋ C1 開鏡頭 | `python run_flow.py` |
 | 不開鏡頭，肢體結果也用打字模擬 | `python run_flow.py --no-camera` |
+| **全自動模擬**（語音、鏡頭都用預設結果，C1 透過 HTTP 送給 C2） | `python run_flow.py --simulate hip` |
+| 全自動模擬，聯絡人沒查看 → Temi 撥打 | `python run_flow.py --simulate ok --ack no` |
+
+`--simulate` 的情境：
+
+| 情境 | 語音（B 組模擬） | 鏡頭（C1 模擬鏡頭） | 預期緊急程度 |
+|---|---|---|---|
+| `ok` | 「我沒事，可以自己起來」 | 站著、雙手舉起、動腳、搖頭 | ℹ️ 安全 |
+| `hip` | 「我屁股好痛，站不起來」 | 坐在地上、扶著右腰、雙手舉起、腳沒動、點頭 | 🚨 緊急 |
+| `arm` | 「右手很痛」 | 握著右手腕、只舉得起左手、動腳、搖頭 | 🚨 緊急 |
+| `no_voice` | 沒有回應 | 不做肢體確認 | 🚨 緊急（直接撥打） |
+
+`--simulate` 時 C1 以 server 模式在背景啟動（port 8001），鏡頭換成模擬鏡頭。`run_flow.py` 像 B 組一樣呼叫 C1 的 `POST /start`，C1 問完三題後自己把結果 `POST` 到 C2 的 `/gesture`，走的是和實際部署一樣的 HTTP 介面。只有「長者的回答」和「鏡頭看到的人」是假的。
 | 縮短等「已查看」的時間 | `python run_flow.py --ack-timeout 10` |
 | 假 Temi 第一位沒接 | `python run_flow.py --temi first_no_answer` |
 
@@ -133,7 +154,7 @@ C1 開鏡頭需要先安裝 `opencv-python`、`mediapipe`（見 `c1_gesture/READ
 |---|---|---|
 | `/fall` | A 組 | `{"event_id": "e001", "fall_time": "2026-11-08T14:32:10", "location": "客廳"}` |
 | `/speech` | B 組 | `{"event_id": "e001", "responded": true, "text": "我腳好痛", "language": "zh-TW", "llm_intent": "need_help"}` |
-| `/gesture` | C1 | `{"event_id": "e001", "arms": "both", "leg_moved": true, "call_consent": "nod"}` |
+| `/gesture` | C1 | `{"event_id": "e001", "arms": "both", "leg_moved": true, "call_consent": "nod", "injury_hints": ["cannot_stand"], "posture": "sitting"}` |
 | `/call_status` | Temi | `{"event_id": "e001", "contact": "女兒", "status": "connected"}` |
 | `/ack?event_id=e001` | 聯絡人（GET，點摘要裡的連結） | 表示已查看摘要 |
 | `/event` | 任何人 | 三份資料合成一包：`{"fall": {...}, "speech": {...}, "gesture": {...}}` |
@@ -141,7 +162,7 @@ C1 開鏡頭需要先安裝 `opencv-python`、`mediapipe`（見 `c1_gesture/READ
 - `responded`：長者有沒有語音回應（`true`／`false`）。`false` 時直接撥打，不等肢體確認。
 - `language`：`zh-TW`（國語）或 `nan-TW`（台語）。
 - `llm_intent`：`need_help`、`ok` 或留空。
-- `arms`、`leg_moved`、`call_consent`：見 `c1_gesture/README.md`。
+- `arms`、`leg_moved`、`call_consent`、`injury_hints`、`posture`：見 `c1_gesture/README.md`。`injury_hints`、`posture` 可省略。
 - `status`：`connected`（接通）、`no_answer`（沒接）、`rejected`（拒接）。
 
 C2 送給 Temi 的撥打指令：
