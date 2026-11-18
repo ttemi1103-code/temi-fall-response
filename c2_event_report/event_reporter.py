@@ -16,7 +16,7 @@ HTTP 介面（JSON，同一事件用同一個 event_id 串起來）：
     POST /speech   B 組 {"event_id": "...", "responded": true, "text": "我腳好痛", "language": "zh-TW",
                          "llm_intent": "need_help", "llm_summary": "..."}
     POST /gesture  C1   {"event_id": "...", "arms": "both", "leg_moved": true, "call_consent": "nod",
-                         "injury_hints": ["cannot_stand"], "posture": "sitting"}
+                         "injury_hints": ["holding_right_shoulder"]}
     POST /event    三者合併成一包：{"fall": {...}, "speech": {...}, "gesture": {...}}
     POST /call_status  Temi 回報通話結果 {"event_id": "...", "contact": "女兒", "status": "connected" | "no_answer"}
     GET  /ack?event_id=...  聯絡人點摘要裡的連結，表示「已查看」
@@ -116,7 +116,6 @@ class GestureInfo:                   # 來自 C1（只在有語音回應時做�
     leg_moved: Optional[bool] = None     # 「請動一動你的腳」：True 有動、False 沒動、None 沒做這題
     call_consent: str = ""               # 「需要幫你打電話嗎？」：nod 點頭 / shake_head 搖頭 / "" 沒反應
     injury_hints: list[str] = field(default_factory=list)   # C1 鏡頭觀察到的疑似受傷部位（見 INJURY_TEXT）
-    posture: str = ""                    # standing / sitting / lying / unknown；"" 沒提供
 
     @property
     def arm_raised(self) -> Optional[bool]:
@@ -145,7 +144,6 @@ class Assessment:
 
 # C1 疑似受傷部位代碼（左右是長者本人的左右）。鏡頭無法診斷，摘要裡一律寫「疑似」。
 INJURY_TEXT = {
-    "cannot_stand": "無法自行站起（疑似髖部受傷）",
     "holding_wrist": "一手握著另一手手腕（疑似手腕受傷）",
     "holding_left_shoulder": "扶著左肩（疑似左肩受傷）",
     "holding_right_shoulder": "扶著右肩（疑似右肩受傷）",
@@ -155,8 +153,7 @@ INJURY_TEXT = {
     "right_arm_still": "右手臂幾乎沒動（疑似右手腕或右肩受傷）",
 }
 # 疑似髖部／腰椎受傷：摘要要提醒不要勉強起身
-HIP_SPINE_HINTS = {"cannot_stand", "holding_left_hip", "holding_right_hip"}
-POSTURE_TEXT = {"standing": "站著", "sitting": "坐在地上", "lying": "躺著", "unknown": "無法判斷"}
+HIP_SPINE_HINTS = {"holding_left_hip", "holding_right_hip"}
 
 
 # ============================================================
@@ -212,12 +209,9 @@ def parse_gesture(d: dict) -> GestureInfo:
     hints = d.get("injury_hints") or []
     if isinstance(hints, str):
         hints = [hints]
-    hints = [h.lower() for h in hints if isinstance(h, str) and h]
-    posture = (d.get("posture", "") or "").lower()
-    if posture not in POSTURE_TEXT:
-        posture = ""
+    hints = [h.lower() for h in hints if isinstance(h, str) and h and h.lower() in INJURY_TEXT]
     return GestureInfo(arms=arms, leg_moved=leg if isinstance(leg, bool) else None, call_consent=consent,
-                       injury_hints=hints, posture=posture)
+                       injury_hints=hints)
 
 
 # ============================================================
@@ -264,67 +258,66 @@ def assess(inc: Incident, now: Optional[datetime] = None) -> Assessment:
         reasons.append("長者無語音回應，直接撥打聯絡人")
         return Assessment(Status.EMERGENCY, reasons, direct_call=True)
 
-    if g is None:
-        reasons.append("未收到肢體確認結果")
-
-    # 緊急程度看「功能」：依指令做不做得到。疑似受傷（扶肩、扶腰…）只是觀察，
-    # 能做到指令代表傷勢沒有影響基本活動，最多到「需關注」。
-    func: list[str] = []          # 功能受限（依指令做不到）
-    func_severe = False           # 雙手都舉不起來
-    hints: list[str] = []         # 疑似受傷（鏡頭觀察）
+    # 三級定義（看「功能」：依指令做不做得到；鏡頭的疑似受傷只是觀察，最多到需關注）
+    #   緊急：語音嚴重症狀／點頭要打電話／雙手都舉不起來／手和腳都受限／提到不適＋手或腳受限
+    #   需關注：只舉得起一手或腳不能動／疑似受傷／提到不適／回應不明確或少了肢體結果
+    #   安全：說沒事＋雙手都能舉＋腳能動＋沒有疑似受傷＋搖頭
+    arm_limit = leg_limit = ""
+    hints: list[str] = []
     if g:
         if g.arms == "none":
-            func.append("雙手都無法舉起")
-            func_severe = True
+            arm_limit = "雙手都無法舉起"
         elif g.arms in ("left", "right"):
-            other = "右" if g.arms == "left" else "左"
-            func.append(f"只能舉起{'左' if g.arms == 'left' else '右'}手，{other}手無法舉起")
+            raised, other = ("左", "右") if g.arms == "left" else ("右", "左")
+            arm_limit = f"只能舉起{raised}手，{other}手無法舉起"
         if g.leg_moved is False:
-            func.append("無法依指令動腳")
+            leg_limit = "無法依指令動腳"
         for h in g.injury_hints:
             # 只舉得起右手、左手又幾乎沒動 → 同一件事，已算在舉手那項
             if (h == "left_arm_still" and g.arms == "right") or (h == "right_arm_still" and g.arms == "left"):
                 continue
-            hints.append(INJURY_TEXT.get(h, f"疑似受傷（{h}）"))
-    func_severe = func_severe or len(func) >= 2       # 手、腳都有受限也算嚴重
+            hints.append(INJURY_TEXT[h])
+    limits = [x for x in (arm_limit, leg_limit) if x]
+    pain = sp == "need_help"
 
+    emergency: list[str] = []
     if sp == "severe":
+        emergency.append("語音中出現嚴重症狀")
+    if g and g.call_consent == "nod":
+        emergency.append("長者點頭，表示需要幫忙打電話")
+    if g and g.arms == "none":
+        emergency.append("雙手都無法舉起")
+    if arm_limit and leg_limit:
+        emergency.append("手和腳都無法依指令活動")
+    if pain and limits:
+        emergency.append("語音提到不適，且肢體活動受限")
+
+    warning: list[str] = []
+    if limits and not emergency:
+        warning.append("肢體活動部分受限")
+    if hints:
+        warning.append("鏡頭觀察到疑似受傷" + ("" if limits else "，但手腳都能依指令活動"))
+    if pain and not limits:
+        warning.append("語音提到不適")
+    if g is None:
+        warning.append("未收到肢體確認結果")
+    elif g.arms == "" or g.leg_moved is None:
+        warning.append("肢體確認不完整")
+    if sp == "unclear":
+        warning.append("語音回應不明確")
+    if sp == "ok" and g and g.call_consent != "shake_head" and not emergency:
+        warning.append("沒有回答是否需要打電話")
+
+    if emergency:
         status = Status.EMERGENCY
-        reasons.append("語音中出現嚴重症狀")
-        reasons.extend(func + hints)
-    elif g and g.call_consent == "nod":
-        status = Status.EMERGENCY
-        reasons.append("長者點頭，表示需要幫忙打電話")
-        reasons.extend(func + hints)
-    elif func_severe:
-        status = Status.EMERGENCY
-        reasons.append("、".join(func) + "，肢體功能明顯受限")
-        reasons.extend(hints)
-    elif func and sp == "need_help":
-        status = Status.EMERGENCY
-        reasons.append("語音提到不適，且" + func[0])
-        reasons.extend(hints)
-    elif func:
+        reasons += emergency
+    elif warning:
         status = Status.WARNING
-        reasons.append(func[0] + "，肢體活動部分受限")
-        reasons.extend(hints)
-    elif hints:
-        status = Status.WARNING
-        reasons.append("、".join(hints) + "；但手腳都能依指令活動")
-        if sp == "need_help":
-            reasons.append("語音提到不適")
-    elif sp == "need_help":
-        status = Status.WARNING
-        reasons.append("語音提到不適")
-    elif sp == "ok" and g and g.call_consent == "shake_head":
-        status = Status.SAFE
-        reasons.append("長者表示沒事，並搖頭表示不需要打電話")
-    elif sp == "ok":
-        status = Status.SAFE if g else Status.WARNING
-        reasons.append("長者表示沒事")
+        reasons += warning
     else:
-        status = Status.WARNING
-        reasons.append("回應不明確，建議家屬確認")
+        status = Status.SAFE
+        reasons.append("長者表示沒事，手腳都能依指令活動，並搖頭表示不需要打電話")
+    reasons += [x for x in limits if x not in reasons] + hints      # 附上觀察細節
 
     # 躺太久升級
     if inc.fall:
@@ -368,8 +361,6 @@ def build_summary(inc: Incident, a: Assessment) -> str:
         if g.injury_hints:
             lines.append("疑似受傷：" + "、".join(INJURY_TEXT.get(h, h) for h in g.injury_hints)
                          + "（鏡頭觀察，僅供參考，非診斷）")
-        if g.posture and g.posture != "unknown":
-            lines.append(f"目前姿勢：{POSTURE_TEXT[g.posture]}")
     elif inc.has_voice:
         lines.append("肢體確認：未取得")
 
@@ -418,7 +409,6 @@ def format_result(event_id: str) -> str:
         f"語音回應：{r.get('speech', '無')}",
         f"肢體確認：{r.get('gesture', '未進行')}",
         f"疑似受傷：{r.get('injury', '未觀察到')}",
-        f"目前姿勢：{r.get('posture_text', '無法判斷')}",
         f"緊急程度：{r.get('status', '')}",
         f"判斷依據：{'；'.join(r.get('reasons', []))}",
         f"建議：{r.get('advice', '—')}",
@@ -641,8 +631,6 @@ def process_incident(inc: Incident) -> dict:
         gesture=pick("肢體確認") or "未進行（無語音回應）",
         injury=pick("疑似受傷") or ("未觀察到" if inc.gesture else "未進行"),
         injury_hints=inc.gesture.injury_hints if inc.gesture else [],
-        posture=inc.gesture.posture if inc.gesture else "",
-        posture_text=pick("目前姿勢") or "無法判斷",
         advice=pick("建議") or "—",
         status=a.status.value,
         reasons=a.reasons,
@@ -824,29 +812,29 @@ def run_demo():
             "speech": {"responded": True, "text": "我還好", "language": "zh-TW"},
             "gesture": {"arms": "right", "leg_moved": True, "call_consent": "shake_head"},
         }, True),
-        "情境5：說還好、搖頭，坐在地上站不起來＋扶著右腰，但手腳能動 → 需關注（聯絡人有查看）": ({
+        "情境5：說還好、搖頭，扶著右腰，但手腳能動 → 需關注（聯絡人有查看）": ({
             "fall": {"fall_time": now, "location": "廚房"},
             "speech": {"responded": True, "text": "我還好", "language": "zh-TW"},
             "gesture": {"arms": "both", "leg_moved": True, "call_consent": "shake_head",
-                        "injury_hints": ["cannot_stand", "holding_right_hip"], "posture": "sitting"},
+                        "injury_hints": ["holding_right_hip"]},
         }, True),
         "情境6：只舉得起右手，左手也幾乎沒動（同一件事不重複算）": ({
             "fall": {"fall_time": now, "location": "客廳"},
             "speech": {"responded": True, "text": "我還好", "language": "zh-TW"},
             "gesture": {"arms": "right", "leg_moved": True, "call_consent": "shake_head",
-                        "injury_hints": ["left_arm_still"], "posture": "standing"},
+                        "injury_hints": ["left_arm_still"]},
         }, True),
         "情境7：扶著右肩（疑似肩傷），但雙手都舉得起來 → 需關注": ({
             "fall": {"fall_time": now, "location": "客廳"},
             "speech": {"responded": True, "text": "我還好", "language": "zh-TW"},
             "gesture": {"arms": "both", "leg_moved": True, "call_consent": "shake_head",
-                        "injury_hints": ["holding_right_shoulder"], "posture": "standing"},
+                        "injury_hints": ["holding_right_shoulder"]},
         }, True),
         "情境8：扶著右肩，雙手都舉不起來 → 緊急": ({
             "fall": {"fall_time": now, "location": "客廳"},
             "speech": {"responded": True, "text": "我還好", "language": "zh-TW"},
             "gesture": {"arms": "none", "leg_moved": True, "call_consent": "shake_head",
-                        "injury_hints": ["holding_right_shoulder"], "posture": "standing"},
+                        "injury_hints": ["holding_right_shoulder"]},
         }, True),
         "情境4：無語音回應（直接撥打）": ({
             "fall": {"fall_time": now, "location": "浴室門口"},

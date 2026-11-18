@@ -31,15 +31,13 @@ Temi 跌倒監測與應變系統的**肢體反應確認**。長者有語音回�
 
 | 代碼 | 觀察到 | 可能代表 | 判斷方式 |
 |---|---|---|---|
-| `cannot_stand` | 大多時間躺著或坐在地上 | 髖部受傷 | 身體傾斜超過 55 度算躺著；身體直立但腳踝離臀部很近算坐在地上；觀察期間 8 成以上在地上 |
 | `holding_wrist` | 一手握著另一手手腕 | 手腕受傷 | 手肘彎曲、**手掌中心**（手腕、食指、小指的平均）貼近目標部位，維持 2 秒；中間斷 0.4 秒內不重算 |
 | `holding_left_shoulder`／`holding_right_shoulder` | 扶著左／右肩 | 肩膀受傷 | 同上 |
 | `holding_left_hip`／`holding_right_hip` | 手扠著左／右側腰臀 | 髖部或腰椎受傷 | 同上；另外手肘要彎到 130° 以下、往外張開（離身體中線超過半個肩寬 × 1.4），手放腿上或自然垂下不算 |
 | `left_arm_still`／`right_arm_still` | 一手持續有動、另一手幾乎沒動 | 不動那側的手腕或肩膀受傷 | 比較兩手「在動」的累計時間；只舉一次手不算 |
 
 - 左右都是長者**本人的**左右，不是畫面的左右。
-- 另外回報 `posture`：`standing`（站著）、`sitting`（坐在地上）、`lying`（躺著）、`unknown`（無法判斷）。
-- 要拍得到腳才分得出坐在地上還是站著；拍不到腳就不會回報 `cannot_stand`。
+- 不判斷站著／坐著／躺著：長者跌倒後本來就多半站不起來，站不起來不代表哪裡受傷。
 - 距離門檻（肩寬為單位）：握手腕 0.3、扶肩 0.45、扶腰 0.35。肩膀或腰被手擋住時，用另一邊加上之前看到的兩點距離推算位置。
 - 門檻在 `PARAMS` 的「受傷觀察」區塊調整。
 
@@ -100,7 +98,7 @@ POST http://<C1電腦IP>:8001/start
 ```text
 POST http://<C2電腦IP>:8000/gesture
 {"event_id": "e001", "arms": "both", "arm_raised": true, "leg_moved": true, "call_consent": "nod",
- "injury_hints": ["cannot_stand"], "posture": "sitting"}
+ "injury_hints": ["holding_right_shoulder"]}
 ```
 
 | 欄位 | 值 |
@@ -110,7 +108,6 @@ POST http://<C2電腦IP>:8000/gesture
 | `leg_moved` | `true`／`false` |
 | `call_consent` | `nod`（需要打電話）、`shake_head`（不需要）、`""`（沒反應） |
 | `injury_hints` | 疑似受傷部位清單，代碼見「疑似受傷部位觀察」；沒觀察到為 `[]` |
-| `posture` | `standing`／`sitting`／`lying`／`unknown` |
 
 > C2 會把 `injury_hints` 算進緊急程度、寫進摘要（規則見 `c2_event_report/README.md`），不影響要不要撥打。
 
@@ -130,7 +127,7 @@ POST http://<C2電腦IP>:8000/gesture
 |---|---|
 | 三題提問（Windows 中文語音） | ✅ 完成 |
 | 舉手（左右分開）、動腳、點頭、搖頭辨識 | ✅ 假資料測過（站姿、躺姿、雜訊共 22 項）；✅ 實際鏡頭初步測過 |
-| 疑似受傷觀察（站不起來、護著痛處、單手不動） | ✅ 假資料測過（13 項）；⚠️ 實際鏡頭待測試；C2 已使用 |
+| 疑似受傷觀察（護著痛處、單手不動） | ✅ 假資料測過（16 項）；⚠️ 實際鏡頭初步測過扶肩、扶腰；C2 已使用 |
 | 結果送給 C2、server 模式 | ✅ 完成 |
 | 由 Temi 唸問題、使用 Temi 鏡頭 | ❌ 未完成，待 Temi 端串接 |
 | 台語版問題 | ❌ 未完成，用字待 B 組確認 |

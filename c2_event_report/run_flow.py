@@ -142,13 +142,12 @@ def fake_gesture() -> dict:
     consent = {"y": "nod", "n": "shake_head"}.get(
         ask_input("3. 要打電話嗎：y=點頭 n=搖頭 Enter=沒反應 > ").lower(), "")
     # 模擬 C1 鏡頭觀察到的疑似受傷（可多選）
-    codes = {"s": "cannot_stand", "w": "holding_wrist", "sh": "holding_right_shoulder",
+    codes = {"w": "holding_wrist", "sh": "holding_right_shoulder",
              "h": "holding_right_hip", "l": "left_arm_still", "r": "right_arm_still"}
-    picked = ask_input("4. 疑似受傷（可多選，用逗號隔開）：s=站不起來 w=握著手腕 sh=扶著右肩 "
+    picked = ask_input("4. 疑似受傷（可多選，用逗號隔開）：w=握著手腕 sh=扶著右肩 "
                        "h=扶著右腰 l=左手不動 r=右手不動 Enter=沒有 > ").lower()
     hints = [codes[k.strip()] for k in picked.split(",") if k.strip() in codes]
-    posture = "sitting" if "cannot_stand" in hints else "standing"
-    return {"arms": arms, "legs": legs, "call_consent": consent, "injury_hints": hints, "posture": posture}
+    return {"arms": arms, "legs": legs, "call_consent": consent, "injury_hints": hints}
 
 
 def wait_for_ack(event_id: str, timeout: int):
@@ -234,7 +233,7 @@ def main():
     print("\n========== 肢體反應確認（C1）==========")
     if args.no_camera:
         results = fake_gesture()
-        c1.send_to_c2(c1.to_c2_payload(event_id, results, results["injury_hints"], results["posture"]))
+        c1.send_to_c2(c1.to_c2_payload(event_id, results, results["injury_hints"]))
     else:
         c1.run_check(args.source, args.seconds, show=True, event_id=event_id)
 

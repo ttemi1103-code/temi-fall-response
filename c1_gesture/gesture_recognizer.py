@@ -7,7 +7,6 @@ C1：肢體反應確認（先提出問題，再辨識長者的肢體回應）
     2. legs         「請動一動你的腳。」                → 腳有沒有動
     3. call_consent 「需要幫你打電話給家人嗎？需要請點頭，不需要請搖頭。」→ nod / shake_head
 問答的整段時間，同時觀察疑似受傷部位（injury_hints，年長者跌倒最常傷到手腕、肩膀、脊椎、髖部）：
-    cannot_stand            一直坐在或躺在地上，站不起來（疑似髖部受傷）
     holding_wrist           一手握著另一手手腕（疑似手腕受傷）
     holding_left_shoulder   扶著左肩（疑似肩膀受傷），右肩為 holding_right_shoulder
     holding_left_hip        扶著左側腰臀（疑似髖部或腰椎受傷），右側為 holding_right_hip
@@ -16,7 +15,8 @@ C1：肢體反應確認（先提出問題，再辨識長者的肢體回應）
 三題問完，把結果一起送給 C2（event_reporter.py）：
     POST http://<C2>/gesture
     {"event_id": "...", "arms": "both", "arm_raised": true, "leg_moved": true, "call_consent": "nod",
-     "injury_hints": ["cannot_stand"], "posture": "sitting"}
+     "injury_hints": ["holding_right_shoulder"]}
+（不判斷站著／坐著／躺著：長者跌倒後本來就多半站不起來，站不起來不代表哪裡受傷）
 
 使用方式：
     python gesture_recognizer.py demo                          # 用假資料測試辨識邏輯（不需攝影機、不需安裝套件）
@@ -41,10 +41,8 @@ server 模式的介面（B 組或 Temi 在語音確認「有回應」後呼叫�
     動腳：腳踝（看不到就用膝蓋）相對臀部的位置，在短時間內移動超過「軀幹長度 × 比例」。
     點頭／搖頭：以兩耳連線建立頭部座標，追蹤鼻子相對兩耳的位置。
           左右來回擺動 → 搖頭；上下來回擺動 → 點頭。
-    站不起來：身體傾斜超過 55 度 → 躺著；身體直立但腳踝／膝蓋離臀部很近 → 坐在地上。
-          觀察期間大部分時間都在地上，就回報 cannot_stand（需要拍得到腳才判斷得出坐姿）。
-    護著痛處：手肘彎曲、手腕貼近另一手手腕／對側肩膀／腰臀，維持 2 秒。
-          手肘要彎曲，避免「手自然垂在身體旁邊」被誤判成扶著腰。
+    護著痛處：手肘彎曲、手掌貼近另一手手腕／對側肩膀／腰臀，維持 2 秒。
+          扶腰另外要手肘往外張，避免「手放腿上、自然垂在身體旁邊」被誤判。
     單手不動：以肩膀中點為基準，累計兩手手腕「在動」的時間；一手持續有活動、另一手幾乎沒動。
           只舉一次手、扶一下不算，避免誤判。
 """
@@ -95,15 +93,6 @@ PARAMS = {
     "SWING_WINDOW_SEC": 2.5,    # 這些擺動要在幾秒內完成
     "DOMINANCE": 1.3,           # 主要方向的擺動幅度要比另一方向大幾倍（避免亂動被誤判）
     "SMOOTHING": 0.5,           # 數值平滑（0~1，越大越平滑）
-    # --- 受傷觀察：站不起來 ---
-    "LYING_TILT_DEG": 55,       # 身體（臀部→肩膀）偏離垂直超過幾度算躺著
-    "UPRIGHT_TILT_DEG": 35,     # 偏離垂直小於幾度算身體直立
-    "STAND_ANKLE_RATIO": 0.9,   # 直立時，腳踝在臀部下方超過「軀幹長 × 此值」算站著
-    "SIT_ANKLE_RATIO": 0.6,     # 小於此值算坐在地上
-    "STAND_KNEE_RATIO": 0.45,   # 看不到腳踝時改用膝蓋
-    "SIT_KNEE_RATIO": 0.25,
-    "CANNOT_STAND_MIN_SEC": 3,  # 至少要看清楚姿勢幾秒才判斷
-    "CANNOT_STAND_RATIO": 0.8,  # 看得到姿勢的時間中，有多少比例在地上才算站不起來
     # --- 受傷觀察：護著痛處 ---
     # 距離用「手掌中心」（手腕、食指、小指的平均）量，單位是肩寬
     "GUARD_WRIST_RATIO": 0.3,     # 手掌距離另一手手腕小於此值算握著手腕
@@ -127,7 +116,6 @@ GESTURE_TEXT = {
 }
 ARMS_TEXT = {"both": "雙手都舉起", "left": "只舉起左手", "right": "只舉起右手", "none": "沒有舉手"}
 INJURY_TEXT = {
-    "cannot_stand": "無法自行站起（疑似髖部受傷）",
     "holding_wrist": "一手握著另一手手腕（疑似手腕受傷）",
     "holding_left_shoulder": "扶著左肩（疑似左肩受傷）",
     "holding_right_shoulder": "扶著右肩（疑似右肩受傷）",
@@ -136,7 +124,6 @@ INJURY_TEXT = {
     "left_arm_still": "左手臂幾乎沒動（疑似左手腕或左肩受傷）",
     "right_arm_still": "右手臂幾乎沒動（疑似右手腕或右肩受傷）",
 }
-POSTURE_TEXT = {"standing": "站著", "sitting": "坐在地上", "lying": "躺著", "unknown": "無法判斷"}
 
 # 三題肢體確認（想改問法改 prompt）：accept = 這題算哪些動作；stop_on = 看到哪個動作就提早結束
 QUESTIONS = {
@@ -435,7 +422,7 @@ def answer_text(purpose: str, ans) -> str:
 
 
 # ============================================================
-# 受傷部位觀察：站不起來／護著痛處／單手不動（三題問答期間持續觀察）
+# 受傷部位觀察：護著痛處／單手不動（三題問答期間持續觀察）
 # ============================================================
 # 每隻手可能「扶著」的部位：(目標關鍵點, 回報代碼, 距離門檻參數)
 GUARD_TARGETS = {
@@ -456,8 +443,6 @@ class InjuryObserver:
     def __init__(self, params: Optional[dict] = None):
         self.p = dict(PARAMS, **(params or {}))
         self.last_t: Optional[float] = None
-        self.posture = "unknown"                                   # 目前這一幀的姿勢
-        self.posture_time = {"standing": 0.0, "sitting": 0.0, "lying": 0.0}
         self.guard_target: dict[int, Optional[str]] = {L_WRIST: None, R_WRIST: None}
         self.guard_since: dict[int, float] = {}
         self.guard_last: dict[int, float] = {}                     # 最後一次看到扶著的時間
@@ -470,37 +455,6 @@ class InjuryObserver:
 
     def _ok(self, pt: Optional[Point]) -> bool:
         return pt is not None and pt.visibility >= self.p["MIN_VISIBILITY"]
-
-    # ---------- 姿勢：站著／坐在地上／躺著 ----------
-    def _posture(self, lm: dict[int, Point]) -> str:
-        ls, rs, lh, rh = (lm.get(i) for i in (L_SHOULDER, R_SHOULDER, L_HIP, R_HIP))
-        if not all(self._ok(x) for x in (ls, rs, lh, rh)):
-            return "unknown"
-        hip = mid(lh, rh)
-        torso = sub(mid(ls, rs), hip)
-        torso_len = norm(torso)
-        if torso_len < 1e-3:
-            return "unknown"
-        up = unit(torso)
-        tilt = math.degrees(math.acos(max(-1.0, min(1.0, -up[1]))))   # 與畫面垂直方向的夾角
-        if tilt >= self.p["LYING_TILT_DEG"]:
-            return "lying"
-        if tilt > self.p["UPRIGHT_TILT_DEG"]:
-            return "unknown"                                          # 半躺、正在起身等
-        # 身體直立：看腳踝（或膝蓋）在臀部下方多遠，分辨站著還是坐在地上
-        for ids, stand_r, sit_r in (((L_ANKLE, R_ANKLE), "STAND_ANKLE_RATIO", "SIT_ANKLE_RATIO"),
-                                    ((L_KNEE, R_KNEE), "STAND_KNEE_RATIO", "SIT_KNEE_RATIO")):
-            pts = [lm.get(i) for i in ids if self._ok(lm.get(i))]
-            if not pts:
-                continue
-            leg = Point(sum(q.x for q in pts) / len(pts), sum(q.y for q in pts) / len(pts))
-            extent = dot(sub(hip, leg), up) / torso_len
-            if extent >= self.p[stand_r]:
-                return "standing"
-            if extent < self.p[sit_r]:
-                return "sitting"
-            return "unknown"
-        return "unknown"                                              # 拍不到腳，無法判斷
 
     # ---------- 護著痛處 ----------
     def _fill_occluded(self, lm: dict[int, Point]) -> dict[int, Point]:
@@ -552,12 +506,11 @@ class InjuryObserver:
         return best
 
     def update(self, lm: Optional[dict[int, Point]], t: float) -> list[str]:
-        """回傳這一幀新產生的提示（護著痛處）；站不起來、單手不動在 finish() 才判斷"""
+        """回傳這一幀新產生的提示（護著痛處）；單手不動在 finish() 才判斷"""
         dt = 0.0 if self.last_t is None else min(max(t - self.last_t, 0.0), 0.5)
         self.last_t = t
         new: list[str] = []
         if not lm:
-            self.posture = "unknown"
             return new
         lm = self._fill_occluded(lm)
         ls, rs = lm.get(L_SHOULDER), lm.get(R_SHOULDER)
@@ -566,10 +519,6 @@ class InjuryObserver:
         shoulder_w = norm(sub(ls, rs))
         if shoulder_w < 1e-3:
             return new
-
-        self.posture = self._posture(lm)
-        if self.posture in self.posture_time:
-            self.posture_time[self.posture] += dt
 
         center = mid(ls, rs)
         for wrist_id, elbow_id, shoulder_id in ARMS:
@@ -601,22 +550,12 @@ class InjuryObserver:
             self.wrist_pos[wrist_id] = rel
             self.wrist_seen[wrist_id] += dt
 
-        self.debug.update(posture=self.posture, move_l=self.wrist_move[L_WRIST], move_r=self.wrist_move[R_WRIST])
+        self.debug.update(move_l=self.wrist_move[L_WRIST], move_r=self.wrist_move[R_WRIST])
         return new
-
-    def main_posture(self) -> str:
-        known = sum(self.posture_time.values())
-        if known < self.p["CANNOT_STAND_MIN_SEC"]:
-            return "unknown"
-        return max(self.posture_time, key=self.posture_time.get)
 
     def finish(self) -> list[str]:
         """觀察結束時呼叫，回傳所有提示"""
         hints = list(self.hints)
-        known = sum(self.posture_time.values())
-        down = self.posture_time["sitting"] + self.posture_time["lying"]
-        if known >= self.p["CANNOT_STAND_MIN_SEC"] and down >= self.p["CANNOT_STAND_RATIO"] * known:
-            hints.insert(0, "cannot_stand")
         if min(self.wrist_seen.values()) >= self.p["ARM_MIN_SEEN_SEC"]:
             ml, mr = self.wrist_move[L_WRIST], self.wrist_move[R_WRIST]
             ratio = self.p["ARM_STILL_RATIO"]
@@ -627,9 +566,8 @@ class InjuryObserver:
         return hints
 
 
-def print_injury(hints: list[str], posture: str):
+def print_injury(hints: list[str]):
     print("疑似受傷 → " + ("、".join(INJURY_TEXT.get(h, h) for h in hints) or "沒有觀察到"))
-    print("姿勢 → " + POSTURE_TEXT.get(posture, posture))
 
 
 # ============================================================
@@ -654,8 +592,7 @@ def speak(text: str) -> None:
         print(f"[C1] 語音播放失敗，只顯示文字：{e}")
 
 
-def to_c2_payload(event_id: str, results: dict, injury_hints: Optional[list[str]] = None,
-                  posture: str = "unknown") -> dict:
+def to_c2_payload(event_id: str, results: dict, injury_hints: Optional[list[str]] = None) -> dict:
     arms = results.get("arms", "none")
     return {
         "event_id": event_id,
@@ -664,7 +601,6 @@ def to_c2_payload(event_id: str, results: dict, injury_hints: Optional[list[str]
         "leg_moved": bool(results.get("legs", False)),
         "call_consent": results.get("call_consent", ""),
         "injury_hints": injury_hints or [],     # 疑似受傷部位（見檔案開頭說明）
-        "posture": posture,                     # standing / sitting / lying / unknown
     }
 
 
@@ -799,8 +735,8 @@ def draw_overlay(cv2, frame, lm, det: GestureDetector, remaining: Optional[float
     if inj is not None:
         lines.append(f"injury: {', '.join(inj.hints) or '-'}")
         di = inj.debug
-        if "posture" in di:
-            lines.append(f"posture {di['posture']}  arm move L {di['move_l']:.1f}s R {di['move_r']:.1f}s")
+        if "move_l" in di:
+            lines.append(f"arm move L {di['move_l']:.1f}s R {di['move_r']:.1f}s")
     if remaining is not None:
         lines.append(f"time left {remaining:.1f}s")
     for k, text in enumerate(lines):
@@ -867,13 +803,13 @@ def run_check(source: str, seconds: float, show: bool = True, purposes: Optional
         cam.close()
         if show and cam.cv2 is not None:
             cam.cv2.destroyAllWindows()
-    hints, posture = inj.finish(), inj.main_posture()
+    hints = inj.finish()
     print("\n===== 肢體確認結果 =====")
     for purpose, ans in results.items():
         print(f"{QUESTIONS[purpose]['prompt']} → {answer_text(purpose, ans)}")
-    print_injury(hints, posture)
+    print_injury(hints)
     if event_id:
-        send_to_c2(to_c2_payload(event_id, results, hints, posture))
+        send_to_c2(to_c2_payload(event_id, results, hints))
     return results
 
 
@@ -1011,7 +947,7 @@ def _sim_ok(purpose: str, t: float):
 
 
 def _sim_hip(purpose: str, t: float):
-    """坐在地上站不起來，右手一直扶著右腰；雙手舉得起來，腳動不了，點頭要打電話"""
+    """坐在地上，右手一直扶著右腰；雙手舉得起來，腳動不了，點頭要打電話"""
     if purpose == "arms":
         return fake_pose(t, sitting=True, both_up=t > 0.5)
     if purpose == "call_consent":
@@ -1032,7 +968,7 @@ def _sim_arm(purpose: str, t: float):
 
 SIM_SCENARIOS = {
     "ok": {"pose": _sim_ok, "desc": "站著、手腳正常、搖頭"},
-    "hip": {"pose": _sim_hip, "desc": "坐在地上站不起來、扶著右腰、腳動不了、點頭"},
+    "hip": {"pose": _sim_hip, "desc": "坐在地上、扶著右腰、腳動不了、點頭"},
     "arm": {"pose": _sim_arm, "desc": "握著右手腕、只舉得起左手、搖頭"},
 }
 
@@ -1108,24 +1044,24 @@ def run_demo():
         while t < duration:
             inj.update(fn(t), t)
             t += dt
-        return inj.finish(), inj.main_posture()
+        return inj.finish()
 
     injury_cases = [
         ("站著不動", lambda t: fake_pose(t), []),
-        ("坐在地上起不來", lambda t: fake_pose(t, sitting=True), ["cannot_stand"]),
-        ("躺著起不來", lambda t: fake_pose(t, lying=True), ["cannot_stand"]),
+        ("坐在地上不動", lambda t: fake_pose(t, sitting=True), []),
+        ("躺著不動", lambda t: fake_pose(t, lying=True), []),
         ("左手握著右手腕", lambda t: fake_pose(t, hold="wrist"), ["holding_wrist"]),
         ("左手扶著右肩（肩被擋住）", lambda t: fake_pose(t, hold="right_shoulder" if t > 0.5 else None),
          ["holding_right_shoulder"]),
         ("扶肩時手偶爾看不清楚", lambda t: _blink_hand(fake_pose(t, hold="right_shoulder" if t > 0.5 else None), t),
          ["holding_right_shoulder"]),
         ("坐地上＋右手扶腰", lambda t: fake_pose(t, sitting=True, hold="right_hip" if t > 0.5 else None),
-         ["cannot_stand", "holding_right_hip"]),
-        ("坐地上＋雙手放腿上", lambda t: fake_pose(t, sitting=True, hold="lap"), ["cannot_stand"]),
+         ["holding_right_hip"]),
+        ("坐地上＋雙手放腿上", lambda t: fake_pose(t, sitting=True, hold="lap"), []),
         ("手肘微彎垂在旁邊", lambda t: fake_pose(t, hold="bent_side"), []),
         ("扶肩只扶一下", lambda t: fake_pose(t, hold="right_shoulder" if 0.5 < t < 1.5 else None), []),
         ("只有右手在動（左手不動）", lambda t: fake_pose(t, wave="right"), ["left_arm_still"]),
-        ("躺著＋只有左手在動", lambda t: fake_pose(t, wave="left", lying=True), ["cannot_stand", "right_arm_still"]),
+        ("躺著＋只有左手在動", lambda t: fake_pose(t, wave="left", lying=True), ["right_arm_still"]),
         ("舉右手一次", lambda t: fake_pose(t, hand_up=t > 0.5), []),
         ("舉雙手（站著）", lambda t: fake_pose(t, both_up=t > 0.5), []),
         ("動腳（站著）", lambda t: fake_pose(t, leg=wave(t, 40, 1.0)), []),
@@ -1133,10 +1069,10 @@ def run_demo():
     ]
     print("\n【疑似受傷觀察】")
     for name, fn, expected in injury_cases:
-        got, posture = simulate_injury(fn)
+        got = simulate_injury(fn)
         ok = got == expected
         passed += ok
-        print(f"{'✅' if ok else '❌'} {name:14} → {got or '無'}  姿勢：{POSTURE_TEXT[posture]}"
+        print(f"{'✅' if ok else '❌'} {name:14} → {got or '無'}"
               + ("" if ok else f"（預期：{expected or '無'}）"))
 
     total = len(cases) + len(question_cases) + len(injury_cases)
@@ -1181,4 +1117,4 @@ if __name__ == "__main__":
             if not args.no_window:
                 cam.cv2.destroyAllWindows()
         print("\n===== 觀察結果 =====")
-        print_injury(inj.finish(), inj.main_posture())
+        print_injury(inj.finish())
