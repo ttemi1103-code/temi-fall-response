@@ -31,7 +31,7 @@ py -3.12 -m venv .venv
 .venv\Scripts\pip install -r <專案路徑>\asr\requirements.txt
 ```
 
-第一次執行會從 Hugging Face 下載模型（約 1.5 GB），需要網路。之後就可以離線使用。
+第一次執行會從 Hugging Face 下載模型，檔案較大，需要網路。之後就可以離線使用。
 
 ### macOS
 
