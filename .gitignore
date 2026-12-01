@@ -16,3 +16,7 @@ fall_response/logs/
 # 帳號密碼
 .env
 auth.py
+
+# ASR：錄音可能錄到受測者聲音，模型檔太大，都不上傳
+*.wav
+asr/Breeze-ASR-*/

@@ -1,0 +1,5 @@
+# 只能在 Apple Silicon（M 系列晶片）的 Mac 上安裝，mlx-whisper 不支援 Windows
+sounddevice
+soundfile
+numpy
+mlx-whisper
