@@ -37,12 +37,12 @@ class Samples:
 
 class LyingOnFloor(unittest.TestCase):
     def test_lying_on_floor_is_detected_after_lying_seconds(self):
-        s = Samples().hold(6.0, STANDING).hold(9.0, LYING)
-        self.assertEqual(s.events, [], "還沒到 10 秒")
+        s = Samples().hold(6.0, STANDING).hold(4.5, LYING)
+        self.assertEqual(s.events, [], "還沒到 5 秒")
         s.hold(3.0, LYING)
         self.assertEqual(len(s.events), 1)
         event = s.events[0]
-        self.assertGreaterEqual(event.onset_delay_s, 10.0)
+        self.assertGreaterEqual(event.onset_delay_s, 5.0)
         self.assertEqual(event.position_px[1], 650)
         self.assertFalse(event.occluded)
 
@@ -60,7 +60,7 @@ class LyingOnFloor(unittest.TestCase):
         self.assertEqual(len(s.events), 1)
 
     def test_getting_up_restarts_the_timer(self):
-        s = Samples().hold(7.5, LYING).hold(3.0, STANDING).hold(7.5, LYING)
+        s = Samples().hold(4.5, LYING).hold(3.0, STANDING).hold(4.5, LYING)
         self.assertEqual(s.events, [])
 
     def test_brief_occlusion_keeps_the_timer_and_marks_event(self):
@@ -93,7 +93,9 @@ class LyingOnFloor(unittest.TestCase):
         self.assertEqual(len(s.events), 2, "起身後再躺下要能再次判定")
 
     def test_threshold_comes_from_config(self):
-        s = Samples(LyingDetector(LyingConfig(lying_seconds=4.0))).hold(6.0, LYING)
+        s = Samples(LyingDetector(LyingConfig(lying_seconds=8.0))).hold(7.5, LYING)
+        self.assertEqual(s.events, [], "預設 5 秒，但這裡設成 8 秒")
+        s.hold(3.0, LYING)
         self.assertEqual(len(s.events), 1)
 
 
@@ -199,6 +201,21 @@ class CommandLine(unittest.TestCase):
         detector, interval, idle = build_detector(self.args())
         self.assertIsInstance(detector, LyingDetector)
         self.assertEqual((interval, idle), (1.5, 3.0))
+        self.assertEqual(detector.config.lying_seconds, 5.0)
+
+    def test_lying_seconds_can_be_set_from_command_line(self):
+        from fall_response.main import build_detector
+
+        detector, _, _ = build_detector(self.args("--lying-seconds", "8"))
+        self.assertEqual(detector.config.lying_seconds, 8.0)
+
+    def test_motion_gate_is_default_only_for_lying(self):
+        from fall_response.main import build_motion_gate
+        from fall_response.motion_gate import MotionGate
+
+        self.assertIsInstance(build_motion_gate(self.args(), 3.0), MotionGate)
+        self.assertIsNone(build_motion_gate(self.args("--no-motion-gate"), 3.0))
+        self.assertIsNone(build_motion_gate(self.args("--detector", "motion"), None))
 
     def test_motion_detector_still_processes_every_frame(self):
         from fall_response.fall_detector import FallDetector

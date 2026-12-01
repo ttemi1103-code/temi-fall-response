@@ -22,7 +22,7 @@ from .models import FallEvent, Pose
 @dataclass(frozen=True)
 class LyingConfig:
     lying_angle_deg: float = 60.0  # 坐著向後靠約 20～45 度，躺著接近 90 度
-    lying_seconds: float = 10.0  # 躺在地上多久判定；之後要用實拍校正
+    lying_seconds: float = 5.0  # 躺在地上多久判定；可用 --lying-seconds 調整，之後要用實拍校正
     lost_reset_s: float = 15.0  # 躺地計時中看不到人超過多久就重新計時
 
 

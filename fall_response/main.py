@@ -10,7 +10,8 @@ from pathlib import Path
 
 from .app import FallMonitorApp
 from .fall_detector import FallDetector, FallState
-from .lying_detector import LyingDetector
+from .lying_detector import LyingConfig, LyingDetector
+from .motion_gate import MotionGate
 from .incident import IncidentManager, SimulatedLayer, SimulatedNotifier, SimulatedPlanner, SimulatedRobot
 from .models import LEFT_HIP, LEFT_SHOULDER, RIGHT_HIP, RIGHT_SHOULDER
 from .overlay import CHINESE_FONT, draw_zones
@@ -49,6 +50,12 @@ def parse_args() -> argparse.Namespace:
         "--interval", type=float, help="每隔幾秒做一次關節點辨識；預設 lying 為 1.5 秒，motion 為 0（每一格都做）"
     )
     parser.add_argument("--idle-interval", type=float, help="畫面上沒看到人時的取樣間隔；預設 lying 為 3 秒")
+    parser.add_argument("--lying-seconds", type=float, help="躺在地上幾秒判定為跌倒；預設 5 秒")
+    parser.add_argument(
+        "--no-motion-gate",
+        action="store_true",
+        help="畫面沒人時也照常做關節點辨識（預設 lying 模式下沒人時只做畫面相減，有動靜才辨識）",
+    )
     parser.add_argument("--no-display", action="store_true", help="不開啟預覽視窗")
     parser.add_argument("--language", choices=LANGUAGES, default=MANDARIN, help="互動語言：zh-TW 國語、nan-TW 台語")
     parser.add_argument("--simulate-voice-response", action="store_true", help="模擬長者有語音回應")
@@ -124,7 +131,15 @@ def build_detector(args: argparse.Namespace):
         return FallDetector(), interval, args.idle_interval
     interval = 1.5 if args.interval is None else args.interval
     idle = max(interval, 3.0) if args.idle_interval is None else args.idle_interval
-    return LyingDetector(), interval, idle
+    config = LyingConfig() if args.lying_seconds is None else LyingConfig(lying_seconds=args.lying_seconds)
+    return LyingDetector(config), interval, idle
+
+
+def build_motion_gate(args: argparse.Namespace, idle_interval):
+    """lying 模式預設啟用：畫面沒人時只做畫面相減，有動靜才交給 MediaPipe。"""
+    if args.detector != "lying" or args.no_motion_gate:
+        return None
+    return MotionGate(idle_interval_s=idle_interval or 0.0)
 
 
 def monitor_lines(pose, update, detector=None) -> list[str]:
@@ -288,8 +303,17 @@ def main() -> None:
         logging.info("關節點辨識間隔：%.1f 秒（沒看到人時 %.1f 秒）", interval, idle_interval or interval)
         callback = None if args.no_display else make_monitor_callback(zones=zones, detector=detector)
         incidents = build_incidents(args, zones, robot, floor_map)
+        gate = build_motion_gate(args, idle_interval)
+        if gate is not None:
+            logging.info("畫面沒人時只檢查有沒有動靜，有動靜才辨識關節點")
         app = FallMonitorApp(
-            estimator, detector, incidents, floor_zones=zones, sample_interval_s=interval, idle_interval_s=idle_interval
+            estimator,
+            detector,
+            incidents,
+            floor_zones=zones,
+            sample_interval_s=interval,
+            idle_interval_s=idle_interval,
+            motion_gate=gate,
         )
         app.run(source.frames(), callback)
     except KeyboardInterrupt:

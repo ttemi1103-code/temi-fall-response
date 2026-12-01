@@ -10,6 +10,7 @@ Temi 跌倒監測與應變系統，人因工程專題，8 人共同開發。安�
 VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManager（背景執行緒）
   影像輸入       MediaPipe 關節點    躺在地上 N 秒（預設）          選點 → 前往 → 語音 → 肢體 → 通知
                每 1.5 秒辨識一次    或 FallDetector（--detector motion）
+               沒人時先用 MotionGate 畫面相減，有動靜才辨識
 ```
 
 `IncidentManager` 的流程規則（依簡報第 14 頁）：
@@ -34,7 +35,8 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 | `zones.py` | 跌倒區域 `Zone`（`floor=False` 為沙發、床等不是地面的區域）、`ZonePlanner`（依跌倒位置選觀察點）、框選區域工具 | overlay、video_input |
 | `floor_map.py` | 未來功能：`Homography`（畫面比例 → 地圖座標）、`standoff_target()`、`NearPersonDispatch`（派到傷患旁，失敗改去觀察點）、量測地板座標工具；Java 端在 `temi_app/near_person/` | temi_app、zones（量測工具才用到） |
 | `overlay.py` | 預覽畫面的中文文字與區域框 | cv2、Pillow |
-| `app.py` | 主迴圈 `FallMonitorApp`，`sample_interval_s`／`idle_interval_s` 控制多久辨識一次關節點 | fall_detector、incident、zones |
+| `motion_gate.py` | `MotionGate`：畫面沒人時用縮圖相減判斷有沒有動靜，決定要不要跑 MediaPipe，門檻在 `MotionConfig` | numpy（函式內匯入） |
+| `app.py` | 主迴圈 `FallMonitorApp`，`sample_interval_s`／`idle_interval_s` 控制多久辨識一次關節點，`motion_gate` 控制沒人時要不要辨識 | fall_detector、incident、zones |
 | `main.py` | 命令列入口、`build_incidents()` 組裝各模組、畫面顯示 | 以上全部、Pillow |
 
 `cv2`、`mediapipe`、Pillow 都在函式內才匯入，所以單元測試不需要鏡頭或模型。
@@ -55,7 +57,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 
 **已寫好、尚未實測：** `--near-person`（`floor_map.py`＋`temi_app/near_person/FallResponseServer.java`）派 Temi 停到傷患旁；只用合成資料測過，Java 未編譯。
 
-**尚未實作：** 依現場遮擋自動評估最佳觀察點（目前是人工框選區域對應觀察點，或 `--near-person` 停在傷患旁固定距離）、Temi 抵達確認（RIM2 只回報任務已送出）、肢體確認、語音辨識（含台語）、LLM、實際通知與撥號、多人追蹤。預設的躺地判定刻意不把坐在地上當成跌倒（`tests/test_lying_detector.py` 的 `NotLyingOnFloor`），在地上躺著休息超過 `LyingConfig.lying_seconds`（預設 10 秒）會誤報。舊版（`--detector motion`）已知會漏報跌坐，以及框選區域外很慢的癱倒，見 `tests/test_fall_detector.py` 的 `KnownLimits`；區域內的慢慢癱倒由「在地上停留過久」（`FallConfig.long_down_seconds`，預設 30 秒）判定，見 `LongTimeOnFloor`。
+**尚未實作：** 依現場遮擋自動評估最佳觀察點（目前是人工框選區域對應觀察點，或 `--near-person` 停在傷患旁固定距離）、Temi 抵達確認（RIM2 只回報任務已送出）、肢體確認、語音辨識（含台語）、LLM、實際通知與撥號、多人追蹤。預設的躺地判定刻意不把坐在地上當成跌倒（`tests/test_lying_detector.py` 的 `NotLyingOnFloor`），在地上躺著休息超過 `LyingConfig.lying_seconds`（預設 5 秒，`--lying-seconds` 可調）會誤報。舊版（`--detector motion`）已知會漏報跌坐，以及框選區域外很慢的癱倒，見 `tests/test_fall_detector.py` 的 `KnownLimits`；區域內的慢慢癱倒由「在地上停留過久」（`FallConfig.long_down_seconds`，預設 30 秒）判定，見 `LongTimeOnFloor`。
 
 ## 介面與串接注意事項
 
@@ -72,6 +74,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 - **事件摘要：** `build_summary()` 的中文鍵名有測試依賴，修改時要一起更新測試和通知端。
 - **畫面門檻文字：** 舊版的 `monitor_lines()` 和 `make_monitor_callback()` 把 `FallConfig` 門檻寫死在字串裡（例如 `fall >= 1.50`、`fall >= 30`），修改時要一起更新；躺地判定的文字直接讀 `LyingConfig`。
 - **取樣：** `FallMonitorApp` 依 `Frame.timestamp` 略過間隔內的畫面，不送進 `PoseEstimator`，但仍交給 `on_frame` 顯示（沿用上一次的關節點）；上一次沒看到人時改用 `idle_interval_s`。`FallDetector` 要靠連續畫面算速度，取樣會讓它失效，所以 `--detector motion` 預設間隔為 0。
+- **沒人時的動靜檢查：** lying 模式預設啟用 `MotionGate`（`--no-motion-gate` 關閉）。只在上一次沒看到人且偵測器為 `MONITORING` 時使用，躺地計時中照常辨識；剛有動靜立刻辨識，動靜後 `hold_s` 秒內每 `idle_interval_s` 秒辨識一次，否則每 `max_idle_s` 秒強制辨識一次。`Frame.image` 不是 numpy 影像時一律辨識。
 - **地面區域：** `update(pose, timestamp, on_floor)` 的 `on_floor` 由 `FallMonitorApp` 依 `floor_zones`（即 `zones.json` 的區域）和 `zones.hips_on_floor()` 計算：有 `floor=False` 的區域時整個畫面都算地面、只排除這些區域，否則只有跌倒區域算地面；沒有傳入區域時傳 `None`，`LyingDetector` 視整個畫面為地面，`FallDetector` 視為不在地面（「在地上停留過久」不會觸發）。`ZonePlanner` 和啟動檢查只用 `observation_zones()`，不會派 Temi 到 `floor=False` 的區域。
 - **派到傷患旁：** `NearPersonDispatch` 同時當 `planner` 和 `robot` 傳給 `IncidentManager`，所以不用改流程：`choose()` 回傳「傷患旁 (x=…, y=…, yaw=…)」並記住對應座標，`go_to()` 收到這個名稱就呼叫 `TemiAppController.go_to_position()`，失敗時在剩餘時間內改去觀察點。`floor_map.json` 的影像座標是畫面比例，地圖座標是公尺；`yaw` 單位（弧度）尚待實機確認。任何事件送出後，要先看到人站直才會重新計時，這個狀態不會被 `reset()` 清掉。
 - **隱私：** 系統不儲存影像。`fall_response/logs/`、模型檔（`*.task`）和影片都已列在 `.gitignore`，不要上傳。
@@ -92,7 +95,7 @@ Windows、PowerShell，目前只在 Python 3.15 測過。虛擬環境放在專�
 ```powershell
 & $env:USERPROFILE\venvs\temi\Scripts\Activate.ps1          # 啟用虛擬環境
 python -m unittest discover -s fall_response/tests -t .        # 全部單元測試
-python -m fall_response.main --source 0                        # 跌倒偵測（躺地判定，每 1.5 秒辨識一次）
+python -m fall_response.main --source 0                        # 跌倒偵測（躺地 5 秒判定，每 1.5 秒辨識一次，沒人時只檢查動靜）
 python -m fall_response.main --source 0 --detector motion      # 舊版逐格偵測跌倒動作
 python -m fall_response.main --source 0 --simulate-voice-response  # 走有語音回應的流程
 python -m fall_response.zones --source 0                       # 框選跌倒區域與觀察點
