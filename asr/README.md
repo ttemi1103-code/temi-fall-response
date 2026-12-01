@@ -3,33 +3,47 @@
 | 檔案 | 功能 |
 |---|---|
 | `ASRRunner.java` | 從 Java 啟動 `test_asr.py`，讀取 `ASR_RESULT:` 開頭的辨識結果 |
-| `test_asr.py` | 每次收音 3 秒，用 Breeze ASR 模型辨識國語，有文字就印出 `ASR_RESULT:<文字>` |
-| `requirements.txt` | `test_asr.py` 需要的套件 |
+| `test_asr.py` | 每次收音 3 秒，用 Breeze-ASR-26 模型辨識，有文字就印出 `ASR_RESULT:<文字>` |
+| `requirements.txt` | `test_asr.py` 需要的套件，會依作業系統自動選擇 |
 
-## 執行環境限制
+## 支援的電腦
 
-- **只能在 Apple Silicon（M1 之後）的 Mac 上執行。** `mlx-whisper` 使用 Apple 的 MLX，Windows 和 Intel Mac 都不能用。
-- `ASRRunner.java` 寫死 `~/asr-project/.venv/bin/python`，這也是 macOS／Linux 的路徑。
+| 電腦 | 辨識套件 | 模型 |
+|---|---|---|
+| Windows、Linux、Intel Mac | `faster-whisper`（CPU） | `WizardForest/faster-whisper-Breeze-ASR-26-int8`，第一次執行時自動下載 |
+| Apple Silicon Mac | `mlx-whisper` | `~/asr-project/Breeze-ASR-26-MLX-4bit` 資料夾 |
 
-## 安裝（在要執行 ASR 的 Mac 上，只需做一次）
+Windows 用的模型是社群轉換的版本，不是聯發科官方發布的。要換模型，改 `test_asr.py` 裡的 `MODEL`，可以填 Hugging Face 名稱或本機資料夾路徑。
 
-1. 建立資料夾，把 `test_asr.py` 放進去：
+## 安裝（在要執行 ASR 的電腦上，只需做一次）
 
-   ```bash
-   mkdir -p ~/asr-project
-   cp asr/test_asr.py ~/asr-project/
-   ```
+ASR 的虛擬環境和跌倒偵測的虛擬環境分開，放在 `~/asr-project/.venv`。
 
-2. 建立虛擬環境並安裝套件：
+### Windows（PowerShell）
 
-   ```bash
-   cd ~/asr-project
-   python3 -m venv .venv
-   .venv/bin/pip install -r <專案路徑>/asr/requirements.txt
-   ```
+`faster-whisper` 需要的套件不一定有 Python 3.15 的安裝檔，建議 ASR 改用 Python 3.12。
 
-3. 把模型資料夾 `Breeze-ASR-26-MLX-4bit` 放在 `~/asr-project/` 裡。程式用相對路徑讀模型，所以資料夾名稱要完全一樣。模型檔不放在 GitHub 上，請向語音組取得。
-4. 第一次執行時，macOS 會詢問是否允許終端機（或 Java）使用麥克風，要選允許。
+```powershell
+mkdir $env:USERPROFILE\asr-project
+copy asr\test_asr.py $env:USERPROFILE\asr-project\
+cd $env:USERPROFILE\asr-project
+py -3.12 -m venv .venv
+.venv\Scripts\pip install -r <專案路徑>\asr\requirements.txt
+```
+
+第一次執行會從 Hugging Face 下載模型（約 1.5 GB），需要網路。之後就可以離線使用。
+
+### macOS
+
+```bash
+mkdir -p ~/asr-project
+cp asr/test_asr.py ~/asr-project/
+cd ~/asr-project
+python3 -m venv .venv
+.venv/bin/pip install -r <專案路徑>/asr/requirements.txt
+```
+
+Apple Silicon Mac 還要把模型資料夾 `Breeze-ASR-26-MLX-4bit` 放進 `~/asr-project/`，資料夾名稱要完全一樣。
 
 ## 執行
 
@@ -39,11 +53,14 @@ javac -encoding UTF-8 ASRRunner.java
 java ASRRunner
 ```
 
-`test_asr.py` 會一直收音，直到按 Ctrl+C。它也可以單獨執行：`~/asr-project/.venv/bin/python ~/asr-project/test_asr.py`。
+`ASRRunner` 會自動判斷作業系統，找到 `.venv` 裡的 Python。`test_asr.py` 會一直收音，直到按 Ctrl+C。
+
+第一次執行時，Windows 或 macOS 可能會詢問是否允許使用麥克風，要選允許。Windows 也可以在「設定 → 隱私權與安全性 → 麥克風」打開「允許桌面應用程式存取麥克風」。
 
 ## 注意事項
 
-- 每次收音都會覆寫 `~/asr-project/test.wav`，裡面是最後 3 秒的錄音。實驗結束後請刪除，不要上傳（`.gitignore` 已排除 `*.wav`）。
+- 錄音只留在記憶體裡辨識，不會寫成檔案。
 - 每 3 秒切一段，一句話可能被切成兩段辨識。
-- `language="zh"` 只辨識國語，還不支援台語（`nan-TW`）。
+- Windows 版用 CPU 辨識，3 秒的錄音可能要好幾秒才辨識完，比收音還慢。
+- Breeze-ASR-26 是台語模型，輸出大多是國語文字。
 - 目前只把文字印出來，還沒接到 `fall_response` 的 `VoiceClient.confirm_voice()`。

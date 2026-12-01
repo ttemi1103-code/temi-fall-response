@@ -1,5 +1,6 @@
-# 只能在 Apple Silicon（M 系列晶片）的 Mac 上安裝，mlx-whisper 不支援 Windows
 sounddevice
-soundfile
 numpy
-mlx-whisper
+# Apple Silicon Mac
+mlx-whisper; sys_platform == "darwin" and platform_machine == "arm64"
+# Windows、Linux、Intel Mac
+faster-whisper; sys_platform != "darwin" or platform_machine != "arm64"

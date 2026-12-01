@@ -1,9 +1,32 @@
-import sounddevice as sd
-import soundfile as sf
-import mlx_whisper
-import numpy as np
+import platform
+import sys
 
-MODEL = "Breeze-ASR-26-MLX-4bit"
+import numpy as np
+import sounddevice as sd
+
+# Apple Silicon Mac 用 MLX；Windows、Linux、Intel Mac 用 faster-whisper
+USE_MLX = sys.platform == "darwin" and platform.machine() == "arm64"
+
+if USE_MLX:
+    import mlx_whisper
+
+    MODEL = "Breeze-ASR-26-MLX-4bit"
+
+    def transcribe(audio: np.ndarray) -> str:
+        result = mlx_whisper.transcribe(audio, path_or_hf_repo=MODEL, language="zh")
+        return result["text"]
+else:
+    from faster_whisper import WhisperModel
+
+    # Breeze-ASR-26 轉成 CTranslate2 格式的版本；也可以改成本機資料夾路徑
+    MODEL = "WizardForest/faster-whisper-Breeze-ASR-26-int8"
+
+    print("載入模型中...", flush=True)
+    model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+
+    def transcribe(audio: np.ndarray) -> str:
+        segments, _ = model.transcribe(audio, language="zh")
+        return "".join(segment.text for segment in segments)
 
 sample_rate = 16000
 chunk_duration = 3
@@ -23,21 +46,13 @@ try:
 
         sd.wait()
 
-        sf.write("test.wav", audio, sample_rate)
-
         print("開始辨識...", flush=True)
 
-        result = mlx_whisper.transcribe(
-            "test.wav",
-            path_or_hf_repo=MODEL,
-            language="zh"
-        )
-
-        text = result["text"].strip()
+        # 直接辨識記憶體中的錄音，不寫入檔案
+        text = transcribe(audio.flatten()).strip()
 
         if text:
             print(f"ASR_RESULT:{text}", flush=True)
 
 except KeyboardInterrupt:
     print("\n停止收音。", flush=True)
-
