@@ -2,7 +2,7 @@
 
 人因工程專題（B 班第三組）的程式。系統用固定鏡頭偵測跌倒，再依流程安排 Temi 到場確認，並把結果通知緊急聯絡人。
 
-> **目前進度：** 影像輸入、肢體辨識、跌倒偵測和主程式架構已完成。Temi 移動、語音、LLM、通知都還是**模擬版本**，不會移動機器人、發出通知或撥打電話。
+> **目前進度：** 影像輸入、肢體辨識、跌倒偵測和主程式架構已完成。語音辨識可用 `--voice asr` 接上 `asr/test_asr.py`（電腦麥克風收音）。Temi 移動、Temi 說話、LLM、通知都還是**模擬版本**，不會移動機器人、發出通知或撥打電話。
 
 ## 系統流程
 
@@ -119,6 +119,7 @@ python -m fall_response.main --mode gesture --source 0
 | 改用手機串流（網址依 App 而定） | `python -m fall_response.main --source "http://手機IP:8080/video"` |
 | 用影片檔測試 | `python -m fall_response.main --source 實驗影片.mp4` |
 | 模擬長者有語音回應 | `python -m fall_response.main --source 0 --simulate-voice-response` |
+| 用電腦麥克風實際辨識語音 | `python -m fall_response.main --source 0 --voice asr`（先依 `asr/README.md` 安裝 ASR） |
 | 設定互動語言為台語 | `python -m fall_response.main --source 0 --language nan-TW` |
 | 不開預覽視窗 | 在指令最後加上 `--no-display` |
 
@@ -164,11 +165,29 @@ python -m fall_response.main --mode gesture --source 0
 | `fall_response/fall_detector.py` | 跌倒偵測 |
 | `fall_response/gesture_recognizer.py` | 肢體動作辨識 |
 | `fall_response/response_layers.py` | 語音層與肢體層 |
+| `fall_response/asr_voice.py` | 執行 `asr/test_asr.py` 收音辨識，整理成語音層的回傳格式 |
+| `asr/` | 語音辨識腳本與 Java 啟動程式，見 `asr/README.md` |
 | `fall_response/incident.py` | 應變流程、逾時處理、事件摘要與紀錄 |
 | `fall_response/app.py`、`main.py` | 主迴圈與命令列入口 |
 | `fall_response/tests/` | 單元測試 |
 
 ## 語音模組串接方式
+
+### 使用 asr/test_asr.py（`--voice asr`）
+
+1. 依 `asr/README.md` 在 `~/asr-project` 裝好 ASR 和模型。路徑不同時用 `--asr-python`、`--asr-script` 指定。
+2. 執行 `python -m fall_response.main --source 0 --voice asr`。啟動時會先等 ASR 載入模型（最多 `--asr-ready-timeout` 秒，預設 180）。
+3. 偵測到跌倒後，Temi 先問「您還好嗎？哪裡會痛？可以自己站起來嗎？」，再收集長者的回答。收到第一段文字後，若 6 秒內沒有新的文字就視為說完；在語音層時限內完全沒有文字就是無回應，直接撥打。
+4. 疼痛部位、能否起身、是否需要協助目前用關鍵字整理（`asr_voice.extract_details()`），之後改由 LLM 整理。對不到關鍵字的欄位是 `null`，摘要顯示「未取得」。
+
+限制：
+
+- 收音用的是**執行程式那台電腦的麥克風**，不是 Temi 的麥克風，電腦要放在長者附近才收得到。
+- Temi 說話還是模擬（只寫紀錄），長者實際上聽不到問題。
+- ASR 程式一直在背景收音，但只在語音確認期間保留辨識文字，其他時間的文字直接丟掉，也不寫入紀錄。
+- `test_asr.py` 辨識時不收音，長者在這段時間說的話會漏掉。
+
+### 換成其他語音模組
 
 在 `main.py` 的 `build_incidents()` 把 `SimulatedVoiceClient` 換成語音組的物件，它要提供：
 

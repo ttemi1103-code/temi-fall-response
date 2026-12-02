@@ -10,6 +10,7 @@ from collections import deque
 from pathlib import Path
 
 from .app import FallMonitorApp, run_gesture_demo
+from .asr_voice import AsrProcess, AsrVoiceClient, default_asr_python, default_asr_script
 from .fall_detector import FallDetector, FallState
 from .gesture_recognizer import GestureRecognizer
 from .incident import IncidentManager, SimulatedLayer, SimulatedNotifier, SimulatedPlanner, SimulatedRobot
@@ -38,27 +39,56 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--no-display", action="store_true", help="不開啟預覽視窗")
     parser.add_argument("--language", choices=LANGUAGES, default=MANDARIN, help="互動語言：zh-TW 國語、nan-TW 台語")
     parser.add_argument("--temi-camera", help="肢體確認使用的影像來源；未設定時肢體層為模擬")
-    parser.add_argument("--simulate-voice-response", action="store_true", help="模擬長者有語音回應")
+    parser.add_argument("--voice", choices=["simulated", "asr"], default="simulated",
+                        help="語音確認：simulated 模擬、asr 執行 asr/test_asr.py 實際收音辨識")
+    parser.add_argument("--asr-python", default=str(default_asr_python()), help="ASR 虛擬環境裡的 Python")
+    parser.add_argument("--asr-script", default=str(default_asr_script()), help="ASR 腳本 test_asr.py 的路徑")
+    parser.add_argument("--asr-ready-timeout", type=float, default=180.0, help="啟動時等待 ASR 載入模型的秒數")
+    parser.add_argument("--simulate-voice-response", action="store_true", help="模擬長者有語音回應（--voice simulated 時使用）")
     return parser.parse_args()
 
 
-def build_incidents(args: argparse.Namespace) -> tuple[IncidentManager, object]:
-    """組裝事件流程；回傳的第二個值是肢體層專用的姿勢模型，沒有使用時為 None。"""
-    voice = VoiceLayer(SimulatedVoiceClient(args.simulate_voice_response), args.language)
-    body, body_estimator = SimulatedLayer("肢體"), None
-    if args.temi_camera:
-        # MediaPipe 的時間戳必須遞增，不能和固定鏡頭共用同一個模型
-        body_estimator = PoseEstimator(args.model)
-        body = BodyLayer(
-            SimulatedSpeaker(),
-            body_estimator,
-            lambda: VideoSource(parse_source(args.temi_camera)),
-            args.language,
-        )
+def build_voice_client(args: argparse.Namespace, closables: list):
+    if args.voice == "simulated":
+        return SimulatedVoiceClient(args.simulate_voice_response)
+    script = Path(args.asr_script)
+    asr = AsrProcess([args.asr_python, "-u", str(script)], cwd=script.parent)
+    try:
+        asr.start()
+    except OSError as error:
+        raise SystemExit(f"無法啟動語音辨識：{error}。請確認 --asr-python 和 --asr-script 的路徑，安裝方式見 asr/README.md")
+    closables.append(asr)
+    logging.info("等待語音辨識載入模型（最多 %.0f 秒）...", args.asr_ready_timeout)
+    if not asr.wait_ready(args.asr_ready_timeout):
+        logging.warning("語音辨識尚未就緒，跌倒時可能來不及辨識")
+    return AsrVoiceClient(asr, SimulatedSpeaker())
+
+
+def build_incidents(args: argparse.Namespace) -> tuple[IncidentManager, list]:
+    """組裝事件流程；回傳的第二個值是結束時要呼叫 close() 的物件（肢體層的姿勢模型、ASR 程式）。"""
+    closables = []
+    try:
+        voice = VoiceLayer(build_voice_client(args, closables), args.language)
+        body = SimulatedLayer("肢體")
+        if args.temi_camera:
+            # MediaPipe 的時間戳必須遞增，不能和固定鏡頭共用同一個模型
+            body_estimator = PoseEstimator(args.model)
+            closables.append(body_estimator)
+            body = BodyLayer(
+                SimulatedSpeaker(),
+                body_estimator,
+                lambda: VideoSource(parse_source(args.temi_camera)),
+                args.language,
+            )
+    except BaseException:
+        # 組裝到一半失敗時，已經啟動的 ASR 程式不會被 main() 關閉，要在這裡關掉
+        for resource in closables:
+            resource.close()
+        raise
     manager = IncidentManager(
         SimulatedPlanner(), SimulatedRobot(), voice, body, SimulatedNotifier(), log_path=DEFAULT_LOG
     )
-    return manager, body_estimator
+    return manager, closables
 
 
 def monitor_lines(pose, update) -> list[str]:
@@ -156,7 +186,7 @@ def main() -> None:
 
     estimator = PoseEstimator(args.model)
     source = VideoSource(parse_source(args.source))
-    body_estimator = None
+    closables = []
     try:
         if args.mode == "gesture":
             callback = None
@@ -169,7 +199,7 @@ def main() -> None:
             callback = None
             if not args.no_display:
                 callback = make_monitor_callback()
-            incidents, body_estimator = build_incidents(args)
+            incidents, closables = build_incidents(args)
             app = FallMonitorApp(estimator, FallDetector(), incidents)
             app.run(source.frames(), callback)
     except KeyboardInterrupt:
@@ -177,8 +207,8 @@ def main() -> None:
     finally:
         source.close()
         estimator.close()
-        if body_estimator is not None:
-            body_estimator.close()
+        for resource in closables:
+            resource.close()
         if not args.no_display:
             import cv2
 

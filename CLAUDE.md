@@ -28,6 +28,7 @@ VideoSource → PoseEstimator → FallDetector ─(FallEvent)→ IncidentManager
 | `gesture_recognizer.py` | 舉手、揮手、點頭、搖頭，門檻在 `GestureConfig` | models |
 | `incident.py` | 應變流程、逾時保護、`build_summary()`、JSONL 紀錄，以及各介面的 `Protocol` 與模擬版本 | models |
 | `response_layers.py` | `VoiceLayer`（轉接語音組）、`BodyLayer`（用影像辨識指令後的動作） | gesture_recognizer、incident |
+| `asr_voice.py` | `AsrProcess` 以子程序執行 `asr/test_asr.py`；`AsrVoiceClient` 實作 `VoiceClient`；`extract_details()` 關鍵字整理 | response_layers |
 | `app.py` | 主迴圈 `FallMonitorApp`、動作測試 `run_gesture_demo()` | fall_detector、gesture_recognizer、incident |
 | `main.py` | 命令列入口、`build_incidents()` 組裝各模組、畫面顯示 | 以上全部、Pillow |
 
@@ -43,18 +44,19 @@ VideoSource → PoseEstimator → FallDetector ─(FallEvent)→ IncidentManager
 |---|---|---|
 | `ObservationPlanner.choose()` | `SimulatedPlanner` | 固定回傳 `"home base"` |
 | `RobotController.go_to()` | `SimulatedRobot` | 只寫紀錄，回傳已到達 |
-| `VoiceClient.confirm_voice()` | `SimulatedVoiceClient` | 依 `--simulate-voice-response` 回傳固定內容 |
+| `VoiceClient.confirm_voice()` | `SimulatedVoiceClient`；`--voice asr` 時為 `AsrVoiceClient` | 模擬版依 `--simulate-voice-response` 回傳固定內容；ASR 版用電腦麥克風實際辨識，欄位用關鍵字整理 |
 | `Speaker.speak()` | `SimulatedSpeaker` | 只寫紀錄，Temi 不會說話 |
 | `Notifier` | `SimulatedNotifier` | 只寫紀錄，不會通知或撥打；`wait_for_ack()` 固定回傳已查看 |
 | 肢體層 | 未設 `--temi-camera` 時為 `SimulatedLayer` | 視為未完成動作 |
 
-**尚未實作：** 跌倒區域判斷與候選觀察點、Temi 實機控制、Temi 鏡頭影像來源、語音辨識（含台語）、LLM、實際通知與撥號、多人追蹤。已知會漏報很慢的癱倒與跌坐，見 `tests/test_fall_detector.py` 的 `KnownLimits`。
+**尚未實作：** 跌倒區域判斷與候選觀察點、Temi 實機控制、Temi 鏡頭影像來源、Temi 麥克風收音、台語辨識、LLM、實際通知與撥號、多人追蹤。已知會漏報很慢的癱倒與跌坐，見 `tests/test_fall_detector.py` 的 `KnownLimits`。
 
 ## 介面與串接注意事項
 
 - **`FallEvent`：** `wall_time` 是開始跌倒的時間；`onset_delay_s` 是從開始跌倒到判定經過的秒數，`timeline["total_s"]` 會把它加進總應變時間；`position_px` 是畫面像素座標，不是 Temi 地圖座標。
 - **`ResponseLayer.confirm(record, timeout_s) -> LayerResult`：** 必須在 `timeout_s` 內返回。`IncidentManager` 會在逾時加 `grace_s` 後放棄等待，但無法終止該執行緒。丟出例外會被記錄，流程繼續。
 - **`VoiceClient.confirm_voice()`：** 只有 `"responded": true`（布林值）才算有回應；欄位格式見 README「語音模組串接方式」。`language` 為 `zh-TW` 或 `nan-TW`。
+- **ASR 子程序：** `asr_voice.py` 依賴 `test_asr.py` 印出的 `ASR_RESULT:<文字>` 和就緒訊息「開始持續收音」，修改 `test_asr.py` 的輸出時要一起更新。ASR 用自己的虛擬環境（`~/asr-project/.venv`），不要把它的套件加進主程式的 `requirements.txt`。
 - **肢體結果：** 長者沒做到是 `BodyStatus.NOT_COMPLETED`（未能完成肢體指令）；鏡頭或程式出錯是 `UNAVAILABLE`，兩者不可混用。只接受舉手、揮手、點頭，搖頭不算完成指令。
 - **`RobotController.go_to()`：** 只在確定到達時回傳 `True`。`ObservationPlanner.choose()` 回傳的名稱要和 Temi 地圖上存的地點名稱一致。
 - **`Notifier.wait_for_ack()`：** 只有確定聯絡人已查看才回傳 `True`，否則流程會改為撥打。

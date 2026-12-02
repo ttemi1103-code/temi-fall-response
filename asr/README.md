@@ -63,4 +63,4 @@ java ASRRunner
 - 每 3 秒切一段，一句話可能被切成兩段辨識。
 - Windows 版用 CPU 辨識，3 秒的錄音可能要好幾秒才辨識完，比收音還慢。
 - Breeze-ASR-26 是台語模型，輸出大多是國語文字。
-- 目前只把文字印出來，還沒接到 `fall_response` 的 `VoiceClient.confirm_voice()`。
+- 跌倒應變流程用 `python -m fall_response.main --voice asr` 接上這個腳本（見 `fall_response/asr_voice.py`）。它依賴 `ASR_RESULT:` 和「開始持續收音」這兩種輸出，修改時要一起更新。
