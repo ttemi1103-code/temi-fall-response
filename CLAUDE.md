@@ -33,7 +33,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 | `temi_rim.py` | `RimRobotController`：透過 RIM2 執行 eRoute 派遣 Temi（可試跑）；`ConfiguredPlanner`；設定檔讀取 | 只用標準函式庫（urllib） |
 | `temi_app.py` | `TemiAppController`：透過 Temi 上的 Java App（HTTP）派遣並等待抵達；App 端程式在 `temi_app/FallResponseServer.java` | 只用標準函式庫（urllib） |
 | `zones.py` | 跌倒區域 `Zone`（`floor=False` 為沙發、床等不是地面的區域）、`ZonePlanner`（依跌倒位置選觀察點）、框選區域工具 | overlay、video_input |
-| `floor_map.py` | 未來功能：`Homography`（畫面比例 → 地圖座標）、`standoff_target()`、`NearPersonDispatch`（派到傷患旁，失敗改去觀察點）、量測地板座標工具；Java 端在 `temi_app/near_person/` | temi_app、zones（量測工具才用到） |
+| `floor_map.py` | 未來功能：`Homography`（畫面比例 → 地圖座標）、`standoff_target()`、`NearPersonDispatch`（派到傷患旁，失敗改去觀察點）、量測地板座標工具；Java 端在 `temi_app/FallResponseServer.java` | temi_app、zones（量測工具才用到） |
 | `overlay.py` | 預覽畫面的中文文字與區域框 | cv2、Pillow |
 | `motion_gate.py` | `MotionGate`：畫面沒人時用縮圖相減判斷有沒有動靜，決定要不要跑 MediaPipe，門檻在 `MotionConfig` | numpy（函式內匯入） |
 | `app.py` | 主迴圈 `FallMonitorApp`，`sample_interval_s`／`idle_interval_s` 控制多久辨識一次關節點，`motion_gate` 控制沒人時要不要辨識 | fall_detector、incident、zones |
@@ -55,7 +55,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 | `Notifier` | `SimulatedNotifier` | 只寫紀錄，不會通知或撥打；`wait_for_ack()` 固定回傳已查看 |
 | 肢體層（`ResponseLayer`） | `SimulatedLayer("肢體")` | 視為未完成動作；肢體確認由其他組員負責，程式已移除，介面保留 |
 
-**已寫好、尚未實測：** `--near-person`（`floor_map.py`＋`temi_app/near_person/FallResponseServer.java`）派 Temi 停到傷患旁；只用合成資料測過，Java 未編譯。
+**已寫好、尚未實測：** `--near-person`（`floor_map.py`＋`temi_app/FallResponseServer.java`）派 Temi 停到傷患旁；只用合成資料測過，Java 未編譯。
 
 **尚未實作：** 依現場遮擋自動評估最佳觀察點（目前是人工框選區域對應觀察點，或 `--near-person` 停在傷患旁固定距離）、Temi 抵達確認（RIM2 只回報任務已送出）、肢體確認、語音辨識（含台語）、LLM、實際通知與撥號、多人追蹤。預設的躺地判定刻意不把坐在地上當成跌倒（`tests/test_lying_detector.py` 的 `NotLyingOnFloor`），在地上躺著休息超過 `LyingConfig.lying_seconds`（預設 5 秒，`--lying-seconds` 可調）會誤報。舊版（`--detector motion`）已知會漏報跌坐，以及框選區域外很慢的癱倒，見 `tests/test_fall_detector.py` 的 `KnownLimits`；區域內的慢慢癱倒由「在地上停留過久」（`FallConfig.long_down_seconds`，預設 30 秒）判定，見 `LongTimeOnFloor`。
 
@@ -105,7 +105,7 @@ python -m fall_response.main --source 0 --robot dry-run        # 試跑派遣，
 python -m fall_response.main --source 0 --robot rim            # 偵測到跌倒時真的派遣 Temi
 python -m fall_response.temi_app --url http://TemiIP:8080 --list   # 列出 Temi App 上的地點，不會移動 Temi
 python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080  # 透過 Java App 派遣
-python -m fall_response.temi_app --url http://TemiIP:8080 --position    # 讀 Temi 地圖座標（near_person 版 App），不會移動
+python -m fall_response.temi_app --url http://TemiIP:8080 --position    # 讀 Temi 地圖座標，不會移動
 python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080  # 量測地板座標
 python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080 --near-person  # 派到傷患旁
 ```

@@ -5,7 +5,7 @@ App 端要加入 temi_app/FallResponseServer.java，安裝方式見 temi_app/REA
 
 列出 Temi 上的地點：python -m fall_response.temi_app --url http://TemiIP:8080 --list（不會移動）
 直接派遣測試：      python -m fall_response.temi_app --url http://TemiIP:8080 --go vr（Temi 會移動）
-依座標派遣（需要 temi_app/near_person/ 版本的 App）：
+依座標派遣：
   查 Temi 目前座標：--position（不會移動）；依座標派遣：--go-xy 1.5,2.0,0（Temi 會移動）
 """
 import argparse
@@ -77,7 +77,7 @@ class TemiAppController:
         return self._wait_arrival(request_id, location, deadline)
 
     def position(self, timeout_s: float = 2.0) -> tuple[float, float]:
-        """Temi 目前的地圖座標（公尺）。需要 temi_app/near_person/ 版本的 App。"""
+        """Temi 目前的地圖座標（公尺）。"""
         x, y, _ = self.pose(timeout_s)
         return x, y
 
@@ -107,7 +107,7 @@ class TemiAppController:
         return str(result.get("request_id", ""))
 
     def go_to_position(self, x: float, y: float, yaw: float, timeout_s: float) -> bool:
-        """依地圖座標派遣（yaw 為弧度），回傳規則和 go_to() 相同。需要 temi_app/near_person/ 版本的 App。"""
+        """依地圖座標派遣（yaw 為弧度），回傳規則和 go_to() 相同。"""
         deadline = self._clock() + timeout_s
         result = self._request("POST", "/goto_position", {"x": x, "y": y, "yaw": yaw}, timeout_s)
         label = f"({x:.2f}, {y:.2f})"

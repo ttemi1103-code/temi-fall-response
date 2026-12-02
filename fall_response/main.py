@@ -124,9 +124,9 @@ def load_near_person_map(args: argparse.Namespace):
 
 
 def check_near_person_app(robot, floor_map) -> None:
-    """確認 Temi 上裝的是支援座標派遣的 App（temi_app/near_person/ 版本）。"""
+    """確認 Temi 上裝的是支援座標派遣的 App（有 /position 的新版）。"""
     if not robot.supports_position():
-        raise ValueError("Temi 上的 App 不支援依座標移動，請換成 temi_app/near_person/ 的 FallResponseServer.java")
+        raise ValueError("Temi 上的 App 不支援依座標移動，請重新安裝 temi_app/FallResponseServer.java 的新版")
     try:
         x, y = robot.position()
         logging.info("派到傷患旁模式：Temi 目前在 (%.2f, %.2f)，停在傷患 %.1f 公尺外", x, y, floor_map.standoff_m)

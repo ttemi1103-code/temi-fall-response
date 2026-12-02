@@ -6,6 +6,8 @@ import android.util.Log;
 
 import com.robotemi.sdk.Robot;
 import com.robotemi.sdk.listeners.OnGoToLocationStatusChangedListener;
+import com.robotemi.sdk.navigation.listener.OnCurrentPositionChangedListener;
+import com.robotemi.sdk.navigation.model.Position;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -31,19 +33,26 @@ import java.util.Locale;
  * POST /goto       {"location": "vr"} → {"request_id": "3", "location": "vr"}
  * GET  /status     → {"request_id": "3", "location": "vr", "status": "going", "description": "", "updated_ms": ...}
  * POST /stop       → {"ok": true}
+ * GET  /position   → {"x": 1.2, "y": 3.4, "yaw": 0.5, "tilt": 0}（Temi 目前的地圖座標，公尺、弧度）
+ * POST /goto_position {"x": 1.2, "y": 3.4, "yaw": 0.5} → {"request_id": "4", "location": "(1.20, 3.40)"}
  * </pre>
  *
  * status 直接使用 Temi SDK 的導航狀態：start、calculating、going、complete（已抵達）、abort（中止）、reposing，
  * 尚未收到 SDK 回報前為 requested，從未派遣時為 idle。
  *
+ * /position 和 /goto_position 讓 Temi 能依地圖座標走到任何位置（派到傷患旁、點畫面派遣）。
+ * 依座標派遣的導航狀態一樣由 OnGoToLocationStatusChangedListener 回報，需在實機確認。
  * 使用方式見 MainActivity.java：在 onRobotReady(true) 之後呼叫 start()，在 onDestroy() 呼叫 stop()。
  * AndroidManifest.xml 需要 &lt;uses-permission android:name="android.permission.INTERNET" /&gt;。
  */
-public class FallResponseServer implements OnGoToLocationStatusChangedListener {
+public class FallResponseServer implements OnGoToLocationStatusChangedListener, OnCurrentPositionChangedListener {
     private static final String TAG = "FallResponseServer";
     public static final int DEFAULT_PORT = 8080;
     private static final int MAX_BODY_BYTES = 16 * 1024;
     private static final int SOCKET_TIMEOUT_MS = 5000;
+    // 依座標派遣時，有些 SDK 版本不一定回報 complete，所以 Temi 停在目標這個距離（公尺）內也算抵達
+    private static final double ARRIVE_RADIUS_M = 0.25;
+    private static final long ARRIVE_MIN_MS = 1500; // 剛派遣時位置還沒更新，這段時間內不用距離判斷
 
     private final Robot robot;
     private final int port;
@@ -58,6 +67,11 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
     private String status = "idle";
     private String description = "";
     private long updatedMs = System.currentTimeMillis();
+    private boolean positionRequest = false; // 依座標派遣時，SDK 回報的地點名稱不固定，所以不比對名稱
+    private Position currentPosition;
+    private float targetX;
+    private float targetY;
+    private long requestedMs;
 
     public FallResponseServer(Robot robot) {
         this(robot, DEFAULT_PORT);
@@ -73,6 +87,7 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
             return;
         }
         robot.addOnGoToLocationStatusChangedListener(this);
+        robot.addOnCurrentPositionChangedListener(this);
         serverSocket = new ServerSocket(port);
         running = true;
         Thread acceptThread = new Thread(new Runnable() {
@@ -89,6 +104,7 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
     public synchronized void stop() {
         running = false;
         robot.removeOnGoToLocationStatusChangedListener(this);
+        robot.removeOnCurrentPositionChangedListener(this);
         if (serverSocket != null) {
             try {
                 serverSocket.close();
@@ -101,7 +117,7 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
     public void onGoToLocationStatusChanged(String location, String newStatus, int descriptionId, String newDescription) {
         synchronized (this) {
             // 只記錄這次派遣的地點；Temi 會把地點名稱轉成小寫，所以比對時忽略大小寫
-            if (!location.equalsIgnoreCase(targetLocation)) {
+            if (!positionRequest && !location.equalsIgnoreCase(targetLocation)) {
                 return;
             }
             status = newStatus;
@@ -109,6 +125,25 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
             updatedMs = System.currentTimeMillis();
         }
         Log.i(TAG, "導航狀態：" + location + " → " + newStatus + " " + newDescription);
+    }
+
+    @Override
+    public void onCurrentPositionChanged(Position position) {
+        boolean arrivedByDistance = false;
+        synchronized (this) {
+            currentPosition = position;
+            if (positionRequest && !status.equals("complete") && !status.equals("abort")
+                    && System.currentTimeMillis() - requestedMs > ARRIVE_MIN_MS
+                    && Math.hypot(position.getX() - targetX, position.getY() - targetY) <= ARRIVE_RADIUS_M) {
+                status = "complete";
+                description = "已到目標附近（依位置判斷）";
+                updatedMs = System.currentTimeMillis();
+                arrivedByDistance = true;
+            }
+        }
+        if (arrivedByDistance) {
+            Log.i(TAG, "依位置判斷已抵達 " + targetLocation);
+        }
     }
 
     private void acceptLoop() {
@@ -181,6 +216,10 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
             respond(socket, 200, statusJson());
         } else if (method.equals("POST") && path.equals("/goto")) {
             goTo(socket, body);
+        } else if (method.equals("GET") && path.equals("/position")) {
+            sendPosition(socket);
+        } else if (method.equals("POST") && path.equals("/goto_position")) {
+            goToPosition(socket, body);
         } else if (method.equals("POST") && path.equals("/stop")) {
             mainHandler.post(new Runnable() {
                 @Override
@@ -215,6 +254,7 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
             requestCounter += 1;
             requestId = String.valueOf(requestCounter);
             targetLocation = target;
+            positionRequest = false;
             status = "requested";
             description = "";
             updatedMs = System.currentTimeMillis();
@@ -228,6 +268,55 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener {
             }
         });
         Log.i(TAG, "派遣 Temi 前往 " + target);
+        respond(socket, 200, result);
+    }
+
+    private void sendPosition(Socket socket) throws IOException, JSONException {
+        Position position;
+        synchronized (this) {
+            position = currentPosition;
+        }
+        if (position == null) {
+            respond(socket, 503, error("尚未收到 Temi 的位置，請讓 Temi 移動一下或確認地圖已載入"));
+            return;
+        }
+        respond(socket, 200, new JSONObject()
+                .put("x", position.getX())
+                .put("y", position.getY())
+                .put("yaw", position.getYaw())
+                .put("tilt", position.getTiltAngle()));
+    }
+
+    private void goToPosition(Socket socket, String body) throws IOException, JSONException {
+        JSONObject request = new JSONObject(body);
+        if (!request.has("x") || !request.has("y")) {
+            respond(socket, 400, error("需要 x、y（公尺），yaw（弧度）可省略"));
+            return;
+        }
+        final float x = (float) request.getDouble("x");
+        final float y = (float) request.getDouble("y");
+        final float yaw = (float) request.optDouble("yaw", 0.0);
+        JSONObject result;
+        synchronized (this) {
+            requestCounter += 1;
+            requestId = String.valueOf(requestCounter);
+            targetLocation = String.format(Locale.US, "(%.2f, %.2f)", x, y);
+            positionRequest = true;
+            targetX = x;
+            targetY = y;
+            requestedMs = System.currentTimeMillis();
+            status = "requested";
+            description = "";
+            updatedMs = requestedMs;
+            result = new JSONObject().put("request_id", requestId).put("location", targetLocation);
+        }
+        mainHandler.post(new Runnable() {
+            @Override
+            public void run() {
+                robot.goToPosition(new Position(x, y, yaw, 0));
+            }
+        });
+        Log.i(TAG, "派遣 Temi 前往座標 " + result.optString("location") + " yaw=" + yaw);
         respond(socket, 200, result);
     }
 
