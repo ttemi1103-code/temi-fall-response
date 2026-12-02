@@ -1,5 +1,6 @@
 import platform
 import sys
+import time
 
 import numpy as np
 import sounddevice as sd
@@ -36,6 +37,8 @@ print("開始持續收音，按 Ctrl+C 停止...", flush=True)
 try:
     while True:
         print("正在收音...", flush=True)
+        # 讓呼叫端知道這段錄音從什麼時候開始，才能丟掉錄到 Temi 自己說話的片段
+        print(f"ASR_RECORDING:{time.time():.3f}", flush=True)
 
         audio = sd.rec(
             int(chunk_duration * sample_rate),

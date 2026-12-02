@@ -171,6 +171,18 @@ FAKE_ASR = textwrap.dedent("""
 """)
 
 
+# 每段「辨識結果」就是這段錄音開始的時間，方便檢查有沒有收到問話前就開始錄的片段
+FAKE_ASR_WITH_RECORDING_TIME = textwrap.dedent("""
+    import time
+    print("開始持續收音，按 Ctrl+C 停止...", flush=True)
+    for _ in range(100):
+        started = time.time()
+        print(f"ASR_RECORDING:{started:.3f}", flush=True)
+        time.sleep(0.3)
+        print(f"ASR_RESULT:{started:.3f}", flush=True)
+""")
+
+
 class AsrProcessTest(unittest.TestCase):
     """用一個假的 ASR 腳本實際啟動子程序，確認輸出的讀取方式。"""
 
@@ -188,6 +200,18 @@ class AsrProcessTest(unittest.TestCase):
         first = asr.next_result(2)
         self.assertRegex(first, r"^第\d+段$")
         self.assertGreater(int(first[1:-1]), 0)
+        asr.end()
+
+    def test_drops_chunk_recorded_before_listening(self):
+        asr = AsrProcess([sys.executable, "-c", FAKE_ASR_WITH_RECORDING_TIME])
+        asr.start()
+        self.addCleanup(asr.close)
+        self.assertTrue(asr.wait_ready(5))
+        time.sleep(0.45)  # 讓 begin() 落在某段錄音的中間
+        asr.begin()
+        listen_since = time.time()
+        for _ in range(3):
+            self.assertGreaterEqual(float(asr.next_result(2)), listen_since - 0.01)
         asr.end()
 
     def test_raises_when_process_stopped(self):

@@ -106,6 +106,8 @@ Temi 撥打：已與「兒子」接通
 | 想做的事 | 指令 |
 |---|---|
 | 語音打字模擬 ＋ C1 開鏡頭 | `python run_flow.py` |
+| **語音用 ASR 實際收音辨識** ＋ C1 開鏡頭 | `python run_flow.py --voice-input asr` |
+| ASR 收音，肢體用打字模擬 | `python run_flow.py --voice-input asr --no-camera` |
 | 不開鏡頭，肢體結果也用打字模擬 | `python run_flow.py --no-camera` |
 | **全自動模擬**（語音、鏡頭都用預設結果，C1 透過 HTTP 送給 C2） | `python run_flow.py --simulate hip` |
 | 全自動模擬，聯絡人沒查看 → Temi 撥打 | `python run_flow.py --simulate ok --ack no` |
@@ -121,9 +123,18 @@ Temi 撥打：已與「兒子」接通
 
 `--simulate` 時 C1 以 server 模式在背景啟動（port 8001），鏡頭換成模擬鏡頭。`run_flow.py` 像 B 組一樣呼叫 C1 的 `POST /start`，C1 問完三題後自己把結果 `POST` 到 C2 的 `/gesture`，走的是和實際部署一樣的 HTTP 介面。只有「長者的回答」和「鏡頭看到的人」是假的。
 | 縮短等「已查看」的時間 | `python run_flow.py --ack-timeout 10` |
+| ASR 每題等回答的秒數（預設 15） | `python run_flow.py --voice-input asr --answer-seconds 20` |
 | 假 Temi 第一位沒接 | `python run_flow.py --temi first_no_answer` |
 
 C1 開鏡頭需要先安裝 `opencv-python`、`mediapipe`（見 `c1_gesture/README.md`）。
+
+### 語音用 ASR（`--voice-input asr`）
+
+- 先依 `asr/README.md` 在 `~/asr-project` 裝好 ASR 和模型；路徑不同時用 `--asr-python`、`--asr-script` 指定。
+- 程式一開始就啟動 ASR 並等它載入模型，之後每題：電腦唸完問題 → 收集長者的回答，收到文字後 6 秒內沒有新文字就算說完，`--answer-seconds` 內完全沒有文字就是沒回應。兩題都沒回應 → 無語音回應，直接請 Temi 撥打。
+- 只採用**唸完問題之後才開始錄**的片段（`test_asr.py` 會印出每段錄音的開始時間），避免把電腦唸問題的聲音當成長者回答。
+- ASR 程式出錯或停止時，視為無語音回應，依流程直接撥打。
+- 收音用的是執行程式那台電腦的麥克風；語言目前固定送 `zh-TW`，`llm_intent` 留空（由 C2 用關鍵字判斷）。
 
 ## 執行方式
 
@@ -196,7 +207,8 @@ C2 送給 Temi 的撥打指令：
 | 沒接改打下一位、全部沒接再次通知 | ✅ 完成，用假 Temi 測過 |
 | Email／Telegram 通知 | ⚠️ 程式已寫，尚未設定帳號實測 |
 | Temi 實際撥打、聯絡人遠端連線 Temi | ❌ 未完成，待確認用 RIM2 或 Temi Java App |
-| 與 A 組、B 組、Temi 實際串接 | ❌ 未完成，目前用模擬資料 |
+| B 組語音辨識串接（`run_flow.py --voice-input asr`） | ✅ 用假的 ASR 腳本測過有回應、無回應；⚠️ 實際麥克風與模型待實測 |
+| 與 A 組、Temi 實際串接 | ❌ 未完成，目前用模擬資料 |
 | 整合進 `fall_response` 的 `Notifier` 介面 | ❌ 未完成，待與組員討論 |
 
 ## 待討論

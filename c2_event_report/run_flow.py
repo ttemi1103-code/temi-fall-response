@@ -12,6 +12,7 @@ C1 ＋ C2 串接測試：一個指令跑完整個流程（語音用模擬，肢�
 
 使用方式（在 c2_event_report 資料夾執行）：
     python run_flow.py                     # 語音打字模擬 + C1 開鏡頭
+    python run_flow.py --voice-input asr   # 語音用 asr/test_asr.py 實際收音辨識 + C1 開鏡頭
     python run_flow.py --no-camera         # 不開鏡頭，肢體結果也用打字模擬
     python run_flow.py --ack-timeout 15    # 等「已查看」15 秒
     python run_flow.py --temi first_no_answer   # 假 Temi：第一位沒接、第二位接通（或 no_answer、connected）
@@ -39,10 +40,14 @@ from http.server import ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "c1_gesture"))
+sys.path.insert(0, os.path.join(HERE, ".."))   # 讓 fall_response.asr_voice 可以匯入
 
 import event_reporter as c2          # noqa: E402
 import gesture_recognizer as c1      # noqa: E402
 import mock_temi                     # noqa: E402
+from fall_response.asr_voice import (  # noqa: E402
+    AsrProcess, default_asr_python, default_asr_script, listen_for_answer,
+)
 
 C2_URL = f"http://127.0.0.1:{c2.CONFIG['PORT']}"
 VOICE_QUESTIONS = ["你聽得到我嗎？", "你現在感覺怎麼樣？"]
@@ -92,6 +97,41 @@ def simulate_voice(event_id: str) -> bool:
         c1.speak(q)
         answers.append(ask_input("長者回答：> "))
     text = "；".join(a for a in answers if a)
+    responded = bool(text)
+    print(f"[B 組] 語音結果：{'有回應：「' + text + '」' if responded else '無語音回應'}")
+    post("/speech", {"event_id": event_id, "responded": responded, "text": text, "language": "zh-TW"})
+    return responded
+
+
+def start_asr(python: str, script: str, ready_timeout: float) -> AsrProcess:
+    """在背景啟動 asr/test_asr.py；模型載入很慢，所以流程開始前先啟動並等它就緒"""
+    asr = AsrProcess([python, "-u", script], cwd=os.path.dirname(os.path.abspath(script)))
+    try:
+        asr.start()
+    except OSError as e:
+        sys.exit(f"無法啟動語音辨識：{e}\n請確認 --asr-python 和 --asr-script 的路徑，安裝方式見 asr/README.md")
+    print(f"[B 組] 等待語音辨識載入模型（最多 {ready_timeout:.0f} 秒）...")
+    if not asr.wait_ready(ready_timeout):
+        print("[B 組] 語音辨識尚未就緒，可能來不及辨識")
+    return asr
+
+
+def asr_voice(event_id: str, asr: AsrProcess, seconds: float) -> bool:
+    """B 組語音：Temi 問問題，用 ASR 收音辨識長者的回答；回傳長者有沒有語音回應"""
+    print("\n========== 語音確認（B 組，ASR 收音）==========")
+    answers = []
+    try:
+        for q in VOICE_QUESTIONS:
+            c1.speak(q)          # 唸完才返回；之後才開始收集，避免收到電腦自己的聲音
+            print(f"🎤 收音中（最多 {seconds:.0f} 秒）...")
+            text, _ = listen_for_answer(asr, seconds)
+            print(f"長者回答：{'「' + text + '」' if text else '（沒有回應）'}")
+            if text:
+                answers.append(text)
+    except RuntimeError as e:
+        # 語音出錯視為無語音回應，依流程直接撥打
+        print(f"[B 組] 語音辨識出錯，視為無語音回應：{e}")
+    text = "；".join(answers)
     responded = bool(text)
     print(f"[B 組] 語音結果：{'有回應：「' + text + '」' if responded else '無語音回應'}")
     post("/speech", {"event_id": event_id, "responded": responded, "text": text, "language": "zh-TW"})
@@ -198,8 +238,25 @@ def main():
                     help="全自動模擬：語音給預設結果、C1 用模擬鏡頭（ok／hip／arm／no_voice），C1 透過 HTTP 把結果送給 C2")
     ap.add_argument("--ack", default="yes", choices=["yes", "no"],
                     help="--simulate 時聯絡人有沒有按「已查看」（no = 逾時後 Temi 撥打）")
+    ap.add_argument("--voice-input", default="typing", choices=["typing", "asr"],
+                    help="長者的回答：typing 打字模擬、asr 用 asr/test_asr.py 收音辨識")
+    ap.add_argument("--answer-seconds", type=float, default=15, help="ASR 每題最多等長者回答的秒數")
+    ap.add_argument("--asr-python", default=str(default_asr_python()), help="ASR 虛擬環境裡的 Python")
+    ap.add_argument("--asr-script", default=str(default_asr_script()), help="test_asr.py 的路徑")
+    ap.add_argument("--asr-ready-timeout", type=float, default=180, help="等待 ASR 載入模型的秒數")
     args = ap.parse_args()
 
+    asr = None
+    if args.voice_input == "asr" and not args.simulate:
+        asr = start_asr(args.asr_python, args.asr_script, args.asr_ready_timeout)
+    try:
+        run(args, asr)
+    finally:
+        if asr is not None:
+            asr.close()
+
+
+def run(args, asr):
     c2.CONFIG["ACK_TIMEOUT_SEC"] = args.ack_timeout
     c2.CONFIG["ACK_LINK"] = False          # 不用網址，改在終端機模擬聯絡人回覆
     c1.CONFIG["C2_URL"] = C2_URL
@@ -219,8 +276,8 @@ def main():
         run_simulated(event_id, args)
         return
 
-    # 2. 模擬 B 組
-    responded = simulate_voice(event_id)
+    # 2. B 組語音
+    responded = asr_voice(event_id, asr, args.answer_seconds) if asr else simulate_voice(event_id)
 
     if not responded:
         # 3b. 無語音回應：C2 已直接撥打，等假 Temi 回報
