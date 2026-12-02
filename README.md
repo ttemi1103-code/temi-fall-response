@@ -98,11 +98,11 @@ python -m unittest discover -s fall_response/tests -t .
 python -m fall_response.main --source 0
 ```
 
-1. 站著約 2 秒，讓全身入鏡。
-2. 快速倒到防護墊上，並請人在旁邊注意安全。
-3. 躺著不動約 3 秒。
+1. 站著讓全身入鏡。
+2. 躺到防護墊上，並請人在旁邊注意安全。
+3. 躺著約 5 秒。
 
-畫面下方會先出現橘色「偵測中……」，判定後變成紅色「疑似跌倒，派遣 Temi 確認」，並停留 5 秒。用「疑似」是因為鏡頭只負責初步判斷，要等 Temi 到場二次確認。
+預設用「躺地判定」：每 1.5 秒才辨識一次關節點，運算量比逐格辨識少很多（判定方式見「跌倒判定邏輯」）。畫面上沒人時不跑 MediaPipe，只把縮小的畫面和上一張相減，看有沒有動靜；有人走進來、畫面有變化才立刻開始辨識，動靜後 15 秒內每 3 秒辨識一次，另外每 30 秒無論如何辨識一次以防萬一（門檻在 `fall_response/motion_gate.py` 的 `MotionConfig`）。畫面下方會先出現橘色「偵測中……」，判定後變成紅色「疑似跌倒，派遣 Temi 確認」，並停留 5 秒。用「疑似」是因為鏡頭只負責初步判斷，要等 Temi 到場二次確認。
 
 ### 其他常用指令
 
@@ -115,22 +115,42 @@ python -m fall_response.main --source 0
 | 試跑派遣，Temi 不會移動 | `python -m fall_response.main --source 0 --robot dry-run` |
 | 偵測到跌倒時真的派遣 Temi | `python -m fall_response.main --source 0 --robot rim`（設定方式見「派遣 Temi」） |
 | 不開預覽視窗 | 在指令最後加上 `--no-display` |
+| 改變取樣間隔（秒） | 加上 `--interval 2 --idle-interval 4` |
+| 改變躺地幾秒判定（秒） | 加上 `--lying-seconds 8` |
+| 沒人時也照常跑 MediaPipe | 加上 `--no-motion-gate` |
+| 改回逐格偵測跌倒動作（舊版） | 加上 `--detector motion` |
 
 ### 畫面上的數值
 
 | 文字 | 意思 |
 |---|---|
-| `state` | 目前狀態：`monitoring`、`candidate`、`confirming`、`fallen` |
+| `state` | 目前狀態：`monitoring`、`candidate`（只有舊版）、`confirming`（躺地判定時為躺地計時中）、`fallen` |
 | `descent` | 頭、肩、髖的平均下降速度（軀幹長度／秒） |
 | `angle` | 軀幹與垂直線的夾角，0 度是站直，90 度是平躺 |
 | `ratio` | 身體外框的寬高比，只拍到上半身時不會用來判斷 |
 | `peak descent` | 最近 5 秒的最高下降速度 |
 | `FPS` | 每秒處理的畫面張數，太低時較難抓到快速摔倒 |
-| `on floor` | 在框選的跌倒區域內已倒地幾秒，達 30 秒就判定（只在區域內倒地時出現） |
+| `on floor` | 已躺在地上幾秒；躺地判定達 5 秒就判定，舊版要在框選區域內達 30 秒 |
+
+`descent`、`ratio`、`peak descent` 只在 `--detector motion` 時出現。
 
 每次判定跌倒的結果會寫入 `fall_response/logs/incidents.jsonl`，不會儲存影像。
 
 ## 跌倒判定邏輯
+
+### 躺地判定（預設，依期中老師建議）
+
+不偵測跌倒的動作，只看「人是不是躺在地上一段時間」，所以每 1～2 秒取一張畫面就夠：
+
+- **躺著：** 軀幹與垂直線夾角至少 60 度。只看軀幹角度、不看身體外框比例，所以腿伸直坐在地上、坐著向後靠都不算躺著。
+- **在地上：** 有框選區域時，依「跌倒區域與觀察點」的規則判斷，沙發、床不算地面；沒有框選時整個畫面都算地面。
+- **判定：** 兩個條件連續成立 5 秒就判定（`--lying-seconds` 可調）。每 1.5 秒取樣一次，所以實際約 5～6.5 秒判定。起身或坐起來會重新計時；被家具擋住時繼續計時，但超過 15 秒都看不到人就重新計時。判定後要先看到人不是躺著，才會再次計時。
+
+門檻在 `fall_response/lying_detector.py` 的 `LyingConfig`，都是起始值，要用實拍（例如坐地測試）校正。慢慢癱倒也偵測得到；但在地上躺著休息超過 5 秒會誤報，所以有沙發、床的房間要框選「不是地面」的區域。
+
+判定後的跌倒位置（髖部）可以直接用在「派 Temi 到傷患旁」的座標換算。
+
+### 跌倒動作判定（舊版，`--detector motion`）
 
 ```text
 監測中 ──快速下降──▶ 候選 ──倒地姿勢或人被遮擋──▶ 確認中 ──維持 3 秒且幾乎不動──▶ 判定跌倒
@@ -143,11 +163,12 @@ python -m fall_response.main --source 0
 
 下降速度門檻沒有為長者調低：調低後坐下、彎腰也容易誤報，慢慢倒下的情況改由「在地上停留過久」處理。
 
-所有門檻都在 `fall_response/fall_detector.py` 的 `FallConfig`，目前都是起始值，尚未用正式實驗校正。
+舊版要靠連續畫面算下降速度，必須逐格辨識，所以 `--detector motion` 預設不取樣。所有門檻都在 `fall_response/fall_detector.py` 的 `FallConfig`，目前都是起始值，尚未用正式實驗校正。
 
 ### 已知限制
 
-- 跌坐（軀幹仍直立）目前會漏報；很慢的癱倒只有在地面上才偵測得到，且要等 30 秒。
+- 跌坐（軀幹仍直立）兩種判定都會漏報，躺地判定是刻意把坐著排除，交給之後的 Temi 確認或其他觸發方式。
+- 舊版：很慢的癱倒只有在地面上才偵測得到，且要等 30 秒。
 - 在地上伸展等持續動作，超過 8 秒可能誤報；在框選區域內躺著休息超過 30 秒也會誤報。
 - 目前一次只追蹤一個人，測試時建議只讓一人入鏡。
 - 跌倒區域依畫面上的髖部位置判斷，鏡頭移動後要重新框選；遮擋時使用最後看到的位置。
@@ -167,7 +188,6 @@ python -m fall_response.main --source 0
 | `temi_app/` | Temi 上的 Java App：`FallResponseServer` 接收派遣指令並回報導航狀態，`MainActivity` 在 Temi 準備好後啟動服務 |
 | `fall_response/zones.py` | 跌倒區域判斷、選擇觀察點、框選區域的工具 |
 | `fall_response/floor_map.py` | 未來功能：畫面座標轉 Temi 地圖座標、計算傷患旁的停靠點、量測地板座標的工具 |
-| `temi_app/near_person/` | 未來功能：支援依座標移動的 Java App 版本 |
 | `fall_response/overlay.py` | 預覽畫面上的中文文字與區域框 |
 | `fall_response/app.py`、`main.py` | 主迴圈與命令列入口 |
 | `fall_response/tests/` | 單元測試 |
@@ -351,7 +371,7 @@ python -m fall_response.main --source 手機串流網址 --robot app --temi-app-
 2. **停靠點：** 從 Temi 目前位置往傷患的方向走，停在離傷患 `standoff_m`（預設 1 公尺）的地方，並轉向傷患。
 3. **備援：** 不知道跌倒位置、查不到 Temi 位置，或 Temi 走不到（回報 `abort`）時，改去原本該區域的觀察點。
 
-安裝、量測和測試步驟見 [temi_app/near_person/README.md](temi_app/near_person/README.md)。量好後執行：
+安裝、量測和測試步驟見 [temi_app/README.md](temi_app/README.md) 第 5 段。量好後執行：
 
 ```powershell
 python -m fall_response.main --source 手機串流網址 --robot app --temi-app-url http://TemiIP:8080 --near-person

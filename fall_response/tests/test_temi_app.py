@@ -52,6 +52,8 @@ class FakeApp:
         if path == "/locations":
             return FakeResponse({"locations": self.available})
         if path == "/position":
+            if getattr(self, "position_error", None):
+                raise self.position_error
             return FakeResponse({"x": 1.5, "y": -2.0, "yaw": 0.3, "tilt": 0})
         if path in ("/goto", "/goto_position"):
             if self.goto_error:
@@ -135,6 +137,28 @@ class Position(unittest.TestCase):
         app = FakeApp(clock, statuses=["going", "complete"])
         self.assertTrue(controller(app, clock).go_to_position(1.0, 2.0, 0.5, timeout_s=60))
         self.assertEqual(app.requests[0][:3], ("POST", "/goto_position", {"x": 1.0, "y": 2.0, "yaw": 0.5}))
+
+    def test_pose_includes_heading(self):
+        clock = Clock()
+        self.assertEqual(controller(FakeApp(clock), clock).pose(), (1.5, -2.0, 0.3))
+
+    def test_dispatch_position_does_not_wait(self):
+        clock = Clock()
+        app = FakeApp(clock)
+        self.assertEqual(controller(app, clock).dispatch_position(1.0, 2.0, 0.0), "1")
+        self.assertEqual([r[1] for r in app.requests], ["/goto_position"])
+
+    def test_old_app_does_not_support_position(self):
+        clock = Clock()
+        old_app = FakeApp(clock, goto_error=None)
+        old_app.position_error = urllib.error.HTTPError("http://temi:8080/position", 404, "Error", {}, io.BytesIO(b"{}"))
+        self.assertFalse(controller(old_app, clock).supports_position())
+
+    def test_app_without_position_yet_is_supported(self):
+        clock = Clock()
+        app = FakeApp(clock)
+        app.position_error = urllib.error.HTTPError("http://temi:8080/position", 503, "Error", {}, io.BytesIO(b"{}"))
+        self.assertTrue(controller(app, clock).supports_position())
 
     def test_go_to_position_abort_raises(self):
         clock = Clock()

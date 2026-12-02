@@ -5,7 +5,7 @@ App 端要加入 temi_app/FallResponseServer.java，安裝方式見 temi_app/REA
 
 列出 Temi 上的地點：python -m fall_response.temi_app --url http://TemiIP:8080 --list（不會移動）
 直接派遣測試：      python -m fall_response.temi_app --url http://TemiIP:8080 --go vr（Temi 會移動）
-依座標派遣（需要 temi_app/near_person/ 版本的 App）：
+依座標派遣：
   查 Temi 目前座標：--position（不會移動）；依座標派遣：--go-xy 1.5,2.0,0（Temi 會移動）
 """
 import argparse
@@ -24,7 +24,9 @@ MIN_REQUEST_TIMEOUT_S = 0.5
 
 
 class TemiAppError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status  # App 回傳的 HTTP 狀態碼；連不上時為 None
 
 
 class TemiAppController:
@@ -75,15 +77,37 @@ class TemiAppController:
         return self._wait_arrival(request_id, location, deadline)
 
     def position(self, timeout_s: float = 2.0) -> tuple[float, float]:
-        """Temi 目前的地圖座標（公尺）。需要 temi_app/near_person/ 版本的 App。"""
+        """Temi 目前的地圖座標（公尺）。"""
+        x, y, _ = self.pose(timeout_s)
+        return x, y
+
+    def pose(self, timeout_s: float = 2.0) -> tuple[float, float, float]:
+        """Temi 目前的地圖座標（公尺）和面向（弧度）。"""
         result = self._request("GET", "/position", timeout_s=timeout_s)
         try:
-            return float(result["x"]), float(result["y"])
+            return float(result["x"]), float(result["y"]), float(result.get("yaw", 0.0))
         except (KeyError, TypeError, ValueError):
             raise TemiAppError("Temi App /position 回傳的格式不正確") from None
 
+    def supports_position(self) -> bool:
+        """App 是否為支援座標派遣的版本。Temi 剛開機還沒回報位置時（503）也算支援。"""
+        try:
+            self.pose()
+        except TemiAppError as error:
+            if error.status == 404:
+                return False
+            if error.status is None:
+                raise
+        return True
+
+    def dispatch_position(self, x: float, y: float, yaw: float) -> str:
+        """只送出依座標派遣，不等待抵達，回傳派遣編號。"""
+        result = self._request("POST", "/goto_position", {"x": x, "y": y, "yaw": yaw})
+        logger.warning("派遣 Temi 前往座標 (%.2f, %.2f)（Java App）", x, y)
+        return str(result.get("request_id", ""))
+
     def go_to_position(self, x: float, y: float, yaw: float, timeout_s: float) -> bool:
-        """依地圖座標派遣（yaw 為弧度），回傳規則和 go_to() 相同。需要 temi_app/near_person/ 版本的 App。"""
+        """依地圖座標派遣（yaw 為弧度），回傳規則和 go_to() 相同。"""
         deadline = self._clock() + timeout_s
         result = self._request("POST", "/goto_position", {"x": x, "y": y, "yaw": yaw}, timeout_s)
         label = f"({x:.2f}, {y:.2f})"
@@ -131,7 +155,7 @@ class TemiAppController:
                 message = json.loads(error.read().decode("utf-8")).get("error")
             except (ValueError, OSError):
                 message = None
-            raise TemiAppError(f"Temi App {path} 失敗：{message or f'HTTP {error.code}'}") from None
+            raise TemiAppError(f"Temi App {path} 失敗：{message or f'HTTP {error.code}'}", error.code) from None
         except urllib.error.URLError as error:
             raise TemiAppError(f"無法連線 Temi App（{self._base_url}）：{error.reason}") from None
         except TimeoutError:

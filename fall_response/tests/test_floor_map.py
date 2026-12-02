@@ -9,7 +9,9 @@ from fall_response.floor_map import (
     FloorMap,
     Homography,
     NearPersonDispatch,
+    approach_targets,
     load_floor_map,
+    send_to_pixel,
     save_floor_map,
     standoff_target,
 )
@@ -82,6 +84,23 @@ class Standoff(unittest.TestCase):
         self.assertAlmostEqual(math.hypot(target.x - 1.0, target.y - 1.0), 1.0)
 
 
+class Approach(unittest.TestCase):
+    def test_first_target_is_the_direct_approach(self):
+        targets = approach_targets(person=(3.0, 4.0), start=(0.0, 0.0), distance=1.0)
+        self.assertAlmostEqual((targets[0].x, targets[0].y), (2.4, 3.2))
+
+    def test_other_targets_circle_the_person_and_face_them(self):
+        targets = approach_targets(person=(3.0, 4.0), start=(0.0, 0.0), distance=1.0)
+        self.assertEqual(len(targets), 3)
+        for target in targets:
+            self.assertAlmostEqual(math.hypot(target.x - 3.0, target.y - 4.0), 1.0)
+            self.assertAlmostEqual(target.yaw, math.atan2(4.0 - target.y, 3.0 - target.x))
+        self.assertEqual(len({(round(t.x, 3), round(t.y, 3)) for t in targets}), 3)
+
+    def test_already_close_only_turns(self):
+        self.assertEqual(len(approach_targets(person=(1.0, 0.0), start=(0.5, 0.0), distance=1.0)), 1)
+
+
 class Files(unittest.TestCase):
     def test_round_trip_keeps_unmeasured_points(self):
         original = FloorMap(
@@ -98,11 +117,21 @@ class Files(unittest.TestCase):
 
 
 class FakeApp:
-    def __init__(self, position=(0.0, 0.0), position_result=True, position_error=None):
+    def __init__(self, position=(0.0, 0.0), position_result=True, position_error=None, failures=None):
         self._position = position
         self.position_result = position_result
         self.position_error = position_error
+        self.failures = failures  # 前幾次依座標派遣丟出錯誤，之後成功
         self.calls = []
+        self.dispatched = []
+
+    def pose(self):
+        x, y = self.position()
+        return x, y, 0.0
+
+    def dispatch_position(self, x, y, yaw):
+        self.dispatched.append((x, y, yaw))
+        return "1"
 
     def position(self):
         if self._position is None:
@@ -111,6 +140,9 @@ class FakeApp:
 
     def go_to_position(self, x, y, yaw, timeout_s):
         self.calls.append(("position", round(x, 3), round(y, 3)))
+        if self.failures:
+            self.failures -= 1
+            raise TemiAppError("Temi 導航中止：前方有障礙物")
         if self.position_error:
             raise self.position_error
         return self.position_result
@@ -145,7 +177,23 @@ class NearPerson(unittest.TestCase):
         app = FakeApp(position_error=TemiAppError("Temi 導航中止：前方有障礙物"))
         d = dispatch(app)
         self.assertTrue(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual([call[0] for call in app.calls], ["position"] * 3 + ["location"])
         self.assertEqual(app.calls[-1], ("location", "vr"))
+
+    def test_blocked_direct_path_tries_another_side(self):
+        app = FakeApp(failures=1)
+        d = dispatch(app)
+        self.assertTrue(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual([call[0] for call in app.calls], ["position", "position"])
+        px, py = true_transform(0.5, 0.7)
+        _, x, y = app.calls[1]
+        self.assertAlmostEqual(math.hypot(px - x, py - y), 1.0, places=3)
+
+    def test_timeout_does_not_try_other_targets(self):
+        app = FakeApp(position_result=False)
+        d = dispatch(app)
+        self.assertFalse(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual(len(app.calls), 1)
 
     def test_unknown_fall_position_uses_observation_point(self):
         app = FakeApp()
@@ -159,9 +207,31 @@ class NearPerson(unittest.TestCase):
         d = dispatch(app, approach=(0.0, 0.0))
         self.assertIn("傷患旁", d.choose(event_at(0.5, 0.7)))
 
-    def test_unknown_robot_position_without_approach_uses_observation_point(self):
-        d = dispatch(FakeApp(position=None))
-        self.assertEqual(d.choose(event_at(0.5, 0.7)), "vr")
+    def test_unknown_robot_position_without_approach_comes_from_floor_center(self):
+        app = FakeApp(position=None)
+        d = dispatch(app)
+        self.assertTrue(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        _, x, y = app.calls[0]
+        cx, cy = floor_map().center()
+        px, py = true_transform(0.5, 0.7)
+        # 停靠點在傷患和地板中央的連線上
+        self.assertAlmostEqual((x - px) * (cy - py) - (y - py) * (cx - px), 0.0, places=2)
+
+
+class ClickToGo(unittest.TestCase):
+    def test_click_sends_temi_to_that_floor_point(self):
+        app = FakeApp(position=(0.0, 0.0))
+        self.assertTrue(send_to_pixel(app, floor_map(), 0.5, 0.7))
+        x, y, yaw = app.dispatched[0]
+        ex, ey = true_transform(0.5, 0.7)
+        self.assertAlmostEqual(x, ex)
+        self.assertAlmostEqual(y, ey)
+        self.assertAlmostEqual(yaw, math.atan2(ey, ex))
+
+    def test_unknown_robot_position_still_sends(self):
+        app = FakeApp(position=None)
+        self.assertTrue(send_to_pixel(app, floor_map(), 0.5, 0.7))
+        self.assertEqual(app.dispatched[0][2], 0.0)
 
     def test_main_uses_near_person_dispatch_only_with_app(self):
         from fall_response.main import build_incidents, load_near_person_map
@@ -175,6 +245,22 @@ class NearPerson(unittest.TestCase):
 
         with self.assertRaises(ValueError):
             load_near_person_map(argparse.Namespace(robot="rim", floor_map="floor_map.json"))
+
+    def test_startup_rejects_old_app_but_allows_unknown_position(self):
+        from fall_response.main import check_near_person_app
+
+        class OldApp:
+            def supports_position(self):
+                return False
+
+        with self.assertRaises(ValueError):
+            check_near_person_app(OldApp(), floor_map())
+
+        class NewApp(FakeApp):
+            def supports_position(self):
+                return True
+
+        check_near_person_app(NewApp(position=None), floor_map())  # 查不到位置只警告，不中止
 
 
 if __name__ == "__main__":

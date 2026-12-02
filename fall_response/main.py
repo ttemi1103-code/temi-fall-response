@@ -10,6 +10,8 @@ from pathlib import Path
 
 from .app import FallMonitorApp
 from .fall_detector import FallDetector, FallState
+from .lying_detector import LyingConfig, LyingDetector
+from .motion_gate import MotionGate
 from .incident import IncidentManager, SimulatedLayer, SimulatedNotifier, SimulatedPlanner, SimulatedRobot
 from .models import LEFT_HIP, LEFT_SHOULDER, RIGHT_HIP, RIGHT_SHOULDER
 from .overlay import CHINESE_FONT, draw_zones
@@ -38,6 +40,22 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Temi 跌倒應變系統：跌倒偵測與派遣 Temi")
     parser.add_argument("--source", default="0", help="鏡頭編號、手機串流網址或影片檔路徑")
     parser.add_argument("--model", default=str(DEFAULT_MODEL), help="Pose Landmarker 模型路徑")
+    parser.add_argument(
+        "--detector",
+        choices=["lying", "motion"],
+        default="lying",
+        help="lying：每隔幾秒取一張畫面，看人是否躺在地上（預設，運算量小）；motion：逐格偵測跌倒動作（舊版）",
+    )
+    parser.add_argument(
+        "--interval", type=float, help="每隔幾秒做一次關節點辨識；預設 lying 為 1.5 秒，motion 為 0（每一格都做）"
+    )
+    parser.add_argument("--idle-interval", type=float, help="畫面上沒看到人時的取樣間隔；預設 lying 為 3 秒")
+    parser.add_argument("--lying-seconds", type=float, help="躺在地上幾秒判定為跌倒；預設 5 秒")
+    parser.add_argument(
+        "--no-motion-gate",
+        action="store_true",
+        help="畫面沒人時也照常做關節點辨識（預設 lying 模式下沒人時只做畫面相減，有動靜才辨識）",
+    )
     parser.add_argument("--no-display", action="store_true", help="不開啟預覽視窗")
     parser.add_argument("--language", choices=LANGUAGES, default=MANDARIN, help="互動語言：zh-TW 國語、nan-TW 台語")
     parser.add_argument("--simulate-voice-response", action="store_true", help="模擬長者有語音回應")
@@ -105,7 +123,49 @@ def load_near_person_map(args: argparse.Namespace):
     return floor_map
 
 
-def monitor_lines(pose, update) -> list[str]:
+def check_near_person_app(robot, floor_map) -> None:
+    """確認 Temi 上裝的是支援座標派遣的 App（有 /position 的新版）。"""
+    if not robot.supports_position():
+        raise ValueError("Temi 上的 App 不支援依座標移動，請重新安裝 temi_app/FallResponseServer.java 的新版")
+    try:
+        x, y = robot.position()
+        logging.info("派到傷患旁模式：Temi 目前在 (%.2f, %.2f)，停在傷患 %.1f 公尺外", x, y, floor_map.standoff_m)
+    except TemiAppError:
+        # App 剛開啟、Temi 還沒動過時查不到位置；跌倒時會改用地板中央判斷從哪個方向靠近
+        logging.warning("Temi 還沒回報目前位置（App 剛開啟時常見），讓 Temi 移動一下就會有")
+
+
+def build_detector(args: argparse.Namespace):
+    """回傳 (偵測器, 取樣間隔, 沒看到人時的取樣間隔)。"""
+    if args.detector == "motion":
+        # 跌倒動作要靠連續畫面算下降速度，預設每一格都辨識
+        interval = 0.0 if args.interval is None else args.interval
+        return FallDetector(), interval, args.idle_interval
+    interval = 1.5 if args.interval is None else args.interval
+    idle = max(interval, 3.0) if args.idle_interval is None else args.idle_interval
+    config = LyingConfig() if args.lying_seconds is None else LyingConfig(lying_seconds=args.lying_seconds)
+    return LyingDetector(config), interval, idle
+
+
+def build_motion_gate(args: argparse.Namespace, idle_interval):
+    """lying 模式預設啟用：畫面沒人時只做畫面相減，有動靜才交給 MediaPipe。"""
+    if args.detector != "lying" or args.no_motion_gate:
+        return None
+    return MotionGate(idle_interval_s=idle_interval or 0.0)
+
+
+def monitor_lines(pose, update, detector=None) -> list[str]:
+    if isinstance(detector, LyingDetector):
+        config = detector.config
+        lines = [f"state: {update.state.value}"]
+        if pose is None:
+            return lines + ["body: NOT DETECTED"]
+        if not pose.torso_reliable:
+            return lines + ["body: shoulders/hips NOT VISIBLE"]
+        return lines + [
+            f"angle: {pose.torso_angle_deg:.0f} (lying >= {config.lying_angle_deg:.0f})",
+            f"on floor: {update.floor_down_s:.0f}s (fall >= {config.lying_seconds:.0f})",
+        ]
     lines = [f"state: {update.state.value}", f"descent: {update.descent_speed:.2f} (fall >= 1.50)"]
     if pose is None:
         return lines + ["body: NOT DETECTED"]
@@ -132,7 +192,7 @@ def current_zone(zones, pose, frame):
     return zone if inside else None
 
 
-def make_monitor_callback(show=None, alert_seconds: float = 5.0, peak_seconds: float = 5.0, zones=()):
+def make_monitor_callback(show=None, alert_seconds: float = 5.0, peak_seconds: float = 5.0, zones=(), detector=None):
     """模擬流程會瞬間跑完，fallen 狀態只有一格畫面，所以另外讓提示停留幾秒。"""
     show = show or show_frame
     alert_until = float("-inf")
@@ -151,13 +211,14 @@ def make_monitor_callback(show=None, alert_seconds: float = 5.0, peak_seconds: f
         elapsed = frame_times[-1] - frame_times[0]
         fps = (len(frame_times) - 1) / elapsed if elapsed > 0 else 0.0
 
-        lines = monitor_lines(pose, update)
-        lines.append(f"peak descent ({peak_seconds:.0f}s): {max(s for _, s in speeds):.2f}")
+        lines = monitor_lines(pose, update, detector)
+        if not isinstance(detector, LyingDetector):
+            lines.append(f"peak descent ({peak_seconds:.0f}s): {max(s for _, s in speeds):.2f}")
+            if update.moving:
+                lines.append("moving: waiting until still")
+            if update.floor_down_s > 0:
+                lines.append(f"on floor: {update.floor_down_s:.0f}s (fall >= 30)")
         lines.append(f"FPS: {fps:.0f}")
-        if update.moving:
-            lines.append("moving: waiting until still")
-        if update.floor_down_s > 0:
-            lines.append(f"on floor: {update.floor_down_s:.0f}s (fall >= 30)")
 
         banner = None
         if frame.timestamp < alert_until:
@@ -237,8 +298,7 @@ def main() -> None:
             robot = TemiAppController(args.temi_app_url)
             robot.prepare(sorted(locations))
             if floor_map is not None:
-                x, y = robot.position()  # 確認 App 是支援座標派遣的版本
-                logging.info("派到傷患旁模式：Temi 目前在 (%.2f, %.2f)，停在傷患 %.1f 公尺外", x, y, floor_map.standoff_m)
+                check_near_person_app(robot, floor_map)
     except (RimError, TemiAppError, ValueError) as error:
         logging.error("%s", error)
         raise SystemExit(1)
@@ -250,9 +310,22 @@ def main() -> None:
     estimator = PoseEstimator(args.model)
     source = VideoSource(parse_source(args.source))
     try:
-        callback = None if args.no_display else make_monitor_callback(zones=zones)
+        detector, interval, idle_interval = build_detector(args)
+        logging.info("關節點辨識間隔：%.1f 秒（沒看到人時 %.1f 秒）", interval, idle_interval or interval)
+        callback = None if args.no_display else make_monitor_callback(zones=zones, detector=detector)
         incidents = build_incidents(args, zones, robot, floor_map)
-        app = FallMonitorApp(estimator, FallDetector(), incidents, floor_zones=zones)
+        gate = build_motion_gate(args, idle_interval)
+        if gate is not None:
+            logging.info("畫面沒人時只檢查有沒有動靜，有動靜才辨識關節點")
+        app = FallMonitorApp(
+            estimator,
+            detector,
+            incidents,
+            floor_zones=zones,
+            sample_interval_s=interval,
+            idle_interval_s=idle_interval,
+            motion_gate=gate,
+        )
         app.run(source.frames(), callback)
     except KeyboardInterrupt:
         logging.info("使用者中止")
