@@ -1,3 +1,4 @@
+import os
 import platform
 import sys
 import time
@@ -9,9 +10,11 @@ import sounddevice as sd
 USE_MLX = sys.platform == "darwin" and platform.machine() == "arm64"
 
 # 安靜或只有雜音時，Whisper 類模型常會「生出」影片字幕常見的句子。
-# 在跌倒流程裡這會被當成長者有回應，所以下面用三道檢查把它們擋掉。
+# 在跌倒流程裡這會被當成長者有回應，所以下面用幾道檢查把它們擋掉。
 MIN_VOLUME = 0.01  # 錄音音量（RMS）低於這個值就當作沒人說話；麥克風太小聲時可調低
 MAX_NO_SPEECH_PROB = 0.6  # 模型判斷「這段沒有語音」的機率高於這個值就丟掉
+MIN_AVG_LOGPROB = -1.0  # 模型對這段文字的把握太低就丟掉
+MAX_COMPRESSION_RATIO = 2.4  # 同一句不停重複時這個值會變大，超過就丟掉
 HALLUCINATIONS = ("謝謝大家", "謝謝觀看", "謝謝收看", "訂閱", "點贊", "按讚", "字幕", "加油")
 
 
@@ -36,11 +39,22 @@ if USE_MLX:
 else:
     from faster_whisper import WhisperModel
 
-    # Breeze-ASR-26 轉成 CTranslate2 格式的版本；也可以改成本機資料夾路徑
-    MODEL = "WizardForest/faster-whisper-Breeze-ASR-26-int8"
+    # 預設是 Breeze-ASR-26（台語為主）轉成 CTranslate2 格式的版本。
+    # 可以用環境變數 ASR_MODEL 換模型，例如 turbo（較快）、small（最快、較不準），或本機資料夾路徑
+    MODEL = os.environ.get("ASR_MODEL", "WizardForest/faster-whisper-Breeze-ASR-26-int8")
+    # OpenAI 原版模型常輸出簡體字，給一句繁體提示讓它改用繁體
+    PROMPT = None if "Breeze" in MODEL else "以下是繁體中文的句子。"
 
-    print("載入模型中...", flush=True)
+    print(f"載入模型中（{MODEL}）...", flush=True)
     model = WhisperModel(MODEL, device="cpu", compute_type="int8")
+
+    def keep(segment) -> bool:
+        return (
+            segment.no_speech_prob <= MAX_NO_SPEECH_PROB
+            and segment.avg_logprob >= MIN_AVG_LOGPROB
+            and segment.compression_ratio <= MAX_COMPRESSION_RATIO
+            and not is_hallucination(segment.text)
+        )
 
     def transcribe(audio: np.ndarray) -> str:
         segments, _ = model.transcribe(
@@ -49,15 +63,15 @@ else:
             beam_size=1,  # 預設是 5，改成 1 在 CPU 上快很多
             vad_filter=True,  # 先用語音偵測切掉沒有人聲的部分
             condition_on_previous_text=False,
+            initial_prompt=PROMPT,
+            repetition_penalty=1.2,  # 避免同一句話一直重複
+            no_repeat_ngram_size=4,
         )
-        return "".join(
-            segment.text
-            for segment in segments
-            if segment.no_speech_prob <= MAX_NO_SPEECH_PROB and not is_hallucination(segment.text)
-        )
+        return "".join(segment.text for segment in segments if keep(segment))
 
 sample_rate = 16000
-chunk_duration = 3
+# 每段錄音的秒數；太短容易把一句話切斷、讓模型亂猜，可用環境變數 ASR_CHUNK_SECONDS 調整
+chunk_duration = float(os.environ.get("ASR_CHUNK_SECONDS", "4"))
 
 print("開始持續收音，按 Ctrl+C 停止...", flush=True)
 

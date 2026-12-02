@@ -61,6 +61,8 @@ java ASRRunner
 
 - 錄音只留在記憶體裡辨識，不會寫成檔案。
 - **安靜時模型會「生出」文字**（例如「謝謝大家」、「加油」），會被誤當成長者有回應。`test_asr.py` 用三道檢查擋掉：音量低於 `MIN_VOLUME` 不辨識、模型判斷沒有語音的片段丟掉（`MAX_NO_SPEECH_PROB`，faster-whisper 另外開啟 `vad_filter`）、常見的幻覺句子丟掉（`HALLUCINATIONS`）。畫面會印出每段的音量；麥克風比較小聲、說話卻顯示「太小聲」時，把 `MIN_VOLUME` 調低。
+- 還會丟掉模型把握太低（`MIN_AVG_LOGPROB`）和同一句不停重複（`MAX_COMPRESSION_RATIO`）的片段，辨識時也加了防重複的設定。旁邊有人講話或開電視時，ASR 會連他們的聲音一起辨識，這擋不掉，測試時請在安靜的地方。
+- 換模型：設定環境變數 `ASR_MODEL` 再執行，例如 PowerShell 的 `$env:ASR_MODEL='turbo'`（OpenAI large-v3-turbo，比較快）或 `'small'`（最快、較不準），第一次會下載模型。Breeze-ASR-26 以台語為主，國語不一定比較準。每段錄音秒數用 `ASR_CHUNK_SECONDS` 調整（預設 4）。
 - 畫面會印出每段辨識花的時間。在 CPU 上可能要十幾秒以上，事件回報的 `--answer-seconds` 要設得比這個長。
 - 每 3 秒切一段，一句話可能被切成兩段辨識。
 - Windows 版用 CPU 辨識，3 秒的錄音可能要好幾秒才辨識完，比收音還慢。
