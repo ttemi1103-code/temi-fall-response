@@ -51,6 +51,9 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener, 
     public static final int DEFAULT_PORT = 8080;
     private static final int MAX_BODY_BYTES = 16 * 1024;
     private static final int SOCKET_TIMEOUT_MS = 5000;
+    // 依座標派遣時，有些 SDK 版本不一定回報 complete，所以 Temi 停在目標這個距離（公尺）內也算抵達
+    private static final double ARRIVE_RADIUS_M = 0.25;
+    private static final long ARRIVE_MIN_MS = 1500; // 剛派遣時位置還沒更新，這段時間內不用距離判斷
 
     private final Robot robot;
     private final int port;
@@ -67,6 +70,9 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener, 
     private long updatedMs = System.currentTimeMillis();
     private boolean positionRequest = false; // 依座標派遣時，SDK 回報的地點名稱不固定，所以不比對名稱
     private Position currentPosition;
+    private float targetX;
+    private float targetY;
+    private long requestedMs;
 
     public FallResponseServer(Robot robot) {
         this(robot, DEFAULT_PORT);
@@ -124,8 +130,20 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener, 
 
     @Override
     public void onCurrentPositionChanged(Position position) {
+        boolean arrivedByDistance = false;
         synchronized (this) {
             currentPosition = position;
+            if (positionRequest && !status.equals("complete") && !status.equals("abort")
+                    && System.currentTimeMillis() - requestedMs > ARRIVE_MIN_MS
+                    && Math.hypot(position.getX() - targetX, position.getY() - targetY) <= ARRIVE_RADIUS_M) {
+                status = "complete";
+                description = "已到目標附近（依位置判斷）";
+                updatedMs = System.currentTimeMillis();
+                arrivedByDistance = true;
+            }
+        }
+        if (arrivedByDistance) {
+            Log.i(TAG, "依位置判斷已抵達 " + targetLocation);
         }
     }
 
@@ -285,9 +303,12 @@ public class FallResponseServer implements OnGoToLocationStatusChangedListener, 
             requestId = String.valueOf(requestCounter);
             targetLocation = String.format(Locale.US, "(%.2f, %.2f)", x, y);
             positionRequest = true;
+            targetX = x;
+            targetY = y;
+            requestedMs = System.currentTimeMillis();
             status = "requested";
             description = "";
-            updatedMs = System.currentTimeMillis();
+            updatedMs = requestedMs;
             result = new JSONObject().put("request_id", requestId).put("location", targetLocation);
         }
         mainHandler.post(new Runnable() {

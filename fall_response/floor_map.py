@@ -5,6 +5,7 @@
 
 量測：python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080
 使用：python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080 --near-person
+量好後，在同一個量測視窗按 g，就能點畫面上任何地方派 Temi 過去，用來測試換算準不準。
 
 只有 Temi SDK（Java App）能依座標移動，RIM2 只能執行事先建立的任務。
 """
@@ -20,8 +21,12 @@ from typing import Callable, Optional, Sequence, Union
 logger = logging.getLogger(__name__)
 
 DEFAULT_FLOOR_MAP = Path(__file__).resolve().parent.parent / "floor_map.json"
-SETUP_WINDOW = "Floor Map (left: add point, right: check, z: undo, q: quit)"
+SETUP_WINDOW = "Floor Map (left: add/go, right: check, g: go mode, z: undo, q: quit)"
 MIN_POINTS = 4
+# 派往傷患旁被擋住（Temi 回報中止）時，依序換從這些角度靠近，都不行才改去觀察點
+APPROACH_ANGLES_DEG = (0.0, 60.0, -60.0)
+NUDGE_FORWARD_M = 0.5  # 量測時按 w 讓 Temi 往前走的距離
+NUDGE_TURN_RAD = math.pi / 4  # 量測時按 a／d 讓 Temi 轉的角度
 
 
 @dataclass(frozen=True)
@@ -115,6 +120,12 @@ class FloorMap:
             result.append(math.hypot(x - point.map[0], y - point.map[1]))
         return result
 
+    def center(self) -> tuple[float, float]:
+        """量測點在地圖上的中心，通常是鏡頭看得到的空地中央。"""
+        xs = [point.map[0] for point in self.measured]
+        ys = [point.map[1] for point in self.measured]
+        return sum(xs) / len(xs), sum(ys) / len(ys)
+
     def covers(self, u: float, v: float) -> bool:
         """是否在量測點圍出的範圍內；範圍外仍可換算，但誤差較大。"""
         us = [point.image[0] for point in self.measured]
@@ -172,11 +183,30 @@ def standoff_target(person: tuple[float, float], start: tuple[float, float], dis
     return MapTarget(x, y, math.atan2(person[1] - y, person[0] - x))
 
 
+def approach_targets(
+    person: tuple[float, float],
+    start: tuple[float, float],
+    distance: float,
+    angles_deg: Sequence[float] = APPROACH_ANGLES_DEG,
+) -> list[MapTarget]:
+    """依序嘗試的停靠點：先從 start 的方向直接靠近，再繞著傷患換角度，每個都距離傷患 distance、面向傷患。"""
+    direct = standoff_target(person, start, distance)
+    if math.hypot(start[0] - person[0], start[1] - person[1]) <= distance:
+        return [direct]  # 已經夠近，原地轉向就好
+    base = math.atan2(direct.y - person[1], direct.x - person[0])
+    targets = []
+    for angle in angles_deg:
+        heading = base + math.radians(angle)
+        x, y = person[0] + distance * math.cos(heading), person[1] + distance * math.sin(heading)
+        targets.append(MapTarget(x, y, math.atan2(person[1] - y, person[0] - x)))
+    return targets
+
+
 class NearPersonDispatch:
     """同時實作 incident.ObservationPlanner 和 incident.RobotController：派 Temi 停到傷患旁。
 
     算不出傷患位置時，改用 fallback_planner 選的觀察點；派往傷患旁失敗（例如路被擋住）時，
-    在剩下的時間內改去該觀察點。app 是 TemiAppController。
+    先換其他角度靠近傷患，都不行才在剩下的時間內改去該觀察點。app 是 TemiAppController。
     """
 
     confirms_arrival = True
@@ -187,16 +217,16 @@ class NearPersonDispatch:
         self._app = app
         self._fallback_planner = fallback_planner
         self._clock = clock
-        self._pending: Optional[tuple[str, MapTarget, str]] = None
+        self._pending: Optional[tuple[str, list[MapTarget], str]] = None
 
     def choose(self, event) -> str:
         fallback = self._fallback_planner.choose(event)
-        target = self._target_for(event)
-        if target is None:
+        targets = self._targets_for(event)
+        if not targets:
             self._pending = None
             return fallback
-        label = target.label()
-        self._pending = (label, target, fallback)
+        label = targets[0].label()
+        self._pending = (label, targets, fallback)
         logger.warning("派 Temi 到%s，到不了時改去觀察點「%s」", label, fallback)
         return label
 
@@ -204,18 +234,36 @@ class NearPersonDispatch:
         pending = self._pending
         if pending is None or pending[0] != location:
             return self._app.go_to(location, timeout_s)
-        _, target, fallback = pending
+        _, targets, fallback = pending
         deadline = self._clock() + timeout_s
-        try:
-            return self._app.go_to_position(target.x, target.y, target.yaw, timeout_s)
-        except Exception as error:
+        for index, target in enumerate(targets):
             remaining = deadline - self._clock()
-            logger.warning("無法到傷患旁（%s），改去觀察點「%s」", error, fallback)
             if remaining <= 0:
                 return False
-            return self._app.go_to(fallback, remaining)
+            try:
+                # 時間到仍未抵達時回傳 False，不再換位置，交給流程直接撥打
+                return self._app.go_to_position(target.x, target.y, target.yaw, remaining)
+            except Exception as error:
+                more = "，換個方向靠近" if index + 1 < len(targets) else ""
+                logger.warning("無法到%s（%s）%s", target.label(), error, more)
+        remaining = deadline - self._clock()
+        logger.warning("各方向都到不了傷患旁，改去觀察點「%s」", fallback)
+        if remaining <= 0:
+            return False
+        return self._app.go_to(fallback, remaining)
 
-    def _target_for(self, event) -> Optional[MapTarget]:
+    def _targets_for(self, event) -> list[MapTarget]:
+        target = self._person_on_map(event)
+        if target is None:
+            return []
+        start = self._robot_position() or self._floor_map.approach_from
+        if start is None:
+            # 剛開啟 App、Temi 還沒動過時查不到位置：從地板中央（通常是空地）的方向靠近
+            start = self._floor_map.center()
+            logger.warning("查不到 Temi 目前位置，改從地板中央的方向靠近傷患")
+        return approach_targets(target, start, self._floor_map.standoff_m)
+
+    def _person_on_map(self, event) -> Optional[tuple[float, float]]:
         if event.position_px is None or event.frame_size is None:
             logger.warning("不知道跌倒位置，無法派到傷患旁")
             return None
@@ -228,12 +276,8 @@ class NearPersonDispatch:
             return None
         if not self._floor_map.covers(u, v):
             logger.warning("跌倒位置在地板量測範圍外，換算的座標誤差可能較大")
-        start = self._robot_position() or self._floor_map.approach_from
-        if start is None:
-            logger.warning("查不到 Temi 目前位置，floor_map.json 也沒有設定 approach_from")
-            return None
         logger.info("傷患的地圖座標約為 (%.2f, %.2f)", *person)
-        return standoff_target(person, start, self._floor_map.standoff_m)
+        return person
 
     def _robot_position(self) -> Optional[tuple[float, float]]:
         try:
@@ -253,6 +297,8 @@ def setup(source: str, path: Path, app=None) -> None:
 
     floor_map = load_floor_map(path) or FloorMap()
     clicks = {"add": None, "check": None}
+    go_mode = False
+    go_target: Optional[tuple[int, int]] = None
 
     def on_mouse(event, x, y, flags, param):
         if event == cv2.EVENT_LBUTTONDOWN:
@@ -265,6 +311,9 @@ def setup(source: str, path: Path, app=None) -> None:
     print("滑鼠右鍵：顯示該點換算後的地圖座標，用來檢查。z：移除上一個點。關閉視窗或按 q 結束。")
     if app is None:
         print("沒有加 --temi-app-url，只會記下畫面位置，地圖座標要自己填進設定檔的 map 欄位。")
+    else:
+        print("推不動 Temi 時，可以在視窗按 w 往前 0.5 公尺、a 左轉、d 右轉、x 停止。")
+        print("量好 4 個點以後按 g 切換成「點哪裡就去哪裡」：左鍵點地板，Temi 會走到那個位置。再按 g 回到量測。")
     video = VideoSource(parse_source(source))
     window_ready = False
     try:
@@ -275,6 +324,11 @@ def setup(source: str, path: Path, app=None) -> None:
                 window_ready = True
             height, width = frame.image.shape[:2]
 
+            if clicks["add"] and go_mode:
+                x, y = clicks["add"]
+                clicks["add"] = None
+                if send_to_pixel(app, floor_map, x / width, y / height):
+                    go_target = (x, y)
             if clicks["add"]:
                 x, y = clicks["add"]
                 clicks["add"] = None
@@ -306,10 +360,26 @@ def setup(source: str, path: Path, app=None) -> None:
                 cv2.circle(image, (px, py), 6, color, -1)
                 text = f"{index}" + (f" ({point.map[0]:.1f}, {point.map[1]:.1f})" if point.map else " 未填")
                 labels.append((text, (px + 8, py - 12), color))
+            if go_target is not None:
+                cv2.drawMarker(image, go_target, (255, 0, 255), cv2.MARKER_CROSS, 24, 3)
+                labels.append(("Temi 目的地", (go_target[0] + 10, go_target[1] + 6), (255, 0, 255)))
+            mode = "點哪裡就去哪裡（按 g 回到量測）" if go_mode else "量測模式（左鍵新增點）"
+            labels.append((mode, (12, 12), (255, 0, 255) if go_mode else (0, 200, 0)))
             draw_texts(image, labels)
             cv2.imshow(SETUP_WINDOW, image)
             key = cv2.waitKey(1 if video.is_live else 30) & 0xFF
-            if key == ord("z") and floor_map.points:
+            if key == ord("g"):
+                if app is None:
+                    print("要加 --temi-app-url 才能派 Temi")
+                elif not floor_map.complete:
+                    print(f"至少要有 {MIN_POINTS} 個已量測的點，才能點畫面派 Temi")
+                else:
+                    go_mode = not go_mode
+                    go_target = None
+                    print("點哪裡就去哪裡：用左鍵點地板" if go_mode else "回到量測模式")
+            elif key in (ord("w"), ord("a"), ord("d"), ord("x")) and app is not None:
+                nudge(app, chr(key))
+            elif key == ord("z") and floor_map.points:
                 floor_map.points.pop()
                 save_floor_map(path, floor_map)
                 print(f"已移除上一個點（共 {len(floor_map.points)} 個）")
@@ -323,6 +393,46 @@ def setup(source: str, path: Path, app=None) -> None:
         print(f"目前共有 {len(floor_map.points)} 個點（已量測 {len(floor_map.measured)} 個），存在 {path}")
         video.close()
         cv2.destroyAllWindows()
+
+
+def send_to_pixel(app, floor_map: FloorMap, u: float, v: float) -> bool:
+    """把畫面上的一點換成地圖座標，派 Temi 走到那裡，抵達後面向行進方向。只送出指令，不等待抵達。"""
+    try:
+        x, y = floor_map.homography().to_map(u, v)
+    except ValueError as error:
+        print(error)
+        return False
+    yaw = 0.0
+    try:
+        rx, ry, ryaw = app.pose()
+        yaw = math.atan2(y - ry, x - rx) if math.hypot(x - rx, y - ry) > 0.05 else ryaw
+    except Exception as error:
+        print(f"查不到 Temi 目前位置，抵達後面向 yaw=0：{error}")
+    outside = "" if floor_map.covers(u, v) else "（在量測範圍外，誤差可能較大）"
+    try:
+        app.dispatch_position(x, y, yaw)
+    except Exception as error:
+        print(f"無法派 Temi：{error}")
+        return False
+    print(f"派 Temi 前往地圖 ({x:.2f}, {y:.2f}){outside}")
+    return True
+
+
+def nudge(app, key: str) -> None:
+    """量測時遙控 Temi：w 往前、a 左轉、d 右轉、x 停止。"""
+    try:
+        if key == "x":
+            app.stop()
+            print("已要求 Temi 停止")
+            return
+        x, y, yaw = app.pose()
+        if key == "w":
+            x, y = x + NUDGE_FORWARD_M * math.cos(yaw), y + NUDGE_FORWARD_M * math.sin(yaw)
+        else:
+            yaw += NUDGE_TURN_RAD if key == "a" else -NUDGE_TURN_RAD
+        app.dispatch_position(x, y, yaw)
+    except Exception as error:
+        print(f"無法移動 Temi：{error}")
 
 
 def report_accuracy(floor_map: FloorMap) -> None:
