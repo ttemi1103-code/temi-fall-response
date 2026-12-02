@@ -8,6 +8,7 @@ import itertools
 import json
 import logging
 import math
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterator, Optional, Sequence, Union
@@ -141,10 +142,50 @@ def setup_frames(video) -> Iterator:
     return itertools.repeat(first)
 
 
+def ask_zone(ask, index: int, last_location: str) -> tuple[str, str]:
+    """問區域名稱和觀察點，直接按 Enter 就用預設值。回傳（名稱, 觀察點），觀察點為 "-" 代表不是地面。"""
+    name = ask(f"區域名稱（直接按 Enter = 區域{index}）：").strip() or f"區域{index}"
+    default = last_location or name
+    location = ask(
+        f"Temi 觀察點（直接按 Enter = {default}；輸入 {NOT_FLOOR_MARK} 表示這裡不是地面，例如沙發、床）："
+    ).strip() or default
+    return name, location
+
+
+def make_zone(name: str, location: str, corners, size: tuple[int, int]) -> Zone:
+    (x1, y1), (x2, y2) = corners
+    width, height = size
+    rect = (min(x1, x2) / width, min(y1, y2) / height, max(x1, x2) / width, max(y1, y2) / height)
+    rect = tuple(min(max(value, 0.0), 1.0) for value in rect)
+    if location == NOT_FLOOR_MARK:
+        return Zone(name, "", rect, floor=False)
+    return Zone(name, location, rect)
+
+
+class BackgroundQuestion:
+    """在背景執行緒用 input() 問問題，主迴圈照常更新影像視窗，視窗才不會「沒有回應」轉圈圈。"""
+
+    def __init__(self, func, *args):
+        self.result = None
+        self.error: Optional[BaseException] = None
+        self._thread = threading.Thread(target=self._run, args=(func, args), daemon=True)
+        self._thread.start()
+
+    def _run(self, func, args) -> None:
+        try:
+            self.result = func(*args)
+        except BaseException as error:  # EOFError、KeyboardInterrupt 等
+            self.error = error
+
+    @property
+    def done(self) -> bool:
+        return not self._thread.is_alive()
+
+
 def setup(source: str, path: Path) -> None:
     import cv2
 
-    from .overlay import draw_zones
+    from .overlay import draw_texts, draw_zones
     from .video_input import VideoSource, parse_source
 
     zones = load_zones(path)
@@ -158,11 +199,13 @@ def setup(source: str, path: Path) -> None:
         elif event == cv2.EVENT_LBUTTONUP and drag["start"]:
             drag["done"], drag["start"] = (drag["start"], (x, y)), None
 
-    print("在畫面上拖曳滑鼠框出區域，放開後回到這個視窗輸入名稱，每新增一個就會自動儲存。")
+    print("在畫面上拖曳滑鼠框出區域，放開後到這個 PowerShell 視窗輸入名稱（直接按 Enter 用預設值），每新增一個就會自動儲存。")
     print("按 z 移除上一個；全部框完後關閉影像視窗，或在這裡按 Ctrl+C 結束。")
     print("等待影像中……若一直沒有畫面，請在 PowerShell 按 Ctrl+C 結束。")
     video = VideoSource(parse_source(source))
     window_ready = False
+    question = None  # 正在問名稱時為 (BackgroundQuestion, 框的兩角, 畫面大小)
+    last_location = ""
     try:
         for frame in setup_frames(video):
             if not window_ready:
@@ -173,38 +216,47 @@ def setup(source: str, path: Path) -> None:
             height, width = frame.image.shape[:2]
             image = frame.image.copy()
             draw_zones(image, zones)
-            if drag["start"]:
+            if question:
+                (x1, y1), (x2, y2) = question[1]
+                cv2.rectangle(image, (x1, y1), (x2, y2), (0, 200, 255), 2)
+                draw_texts(image, [("請到 PowerShell 視窗輸入名稱，按 Enter 用預設值", (10, 10), (0, 255, 255))])
+            elif drag["start"]:
                 cv2.rectangle(image, drag["start"], drag["end"], (0, 200, 255), 2)
             cv2.imshow(SETUP_WINDOW, image)
             key = cv2.waitKey(1 if video.is_live else 30) & 0xFF
 
+            if question and question[0].done:
+                asked, corners, size = question
+                question = None
+                if isinstance(asked.error, KeyboardInterrupt):
+                    raise KeyboardInterrupt
+                if asked.result:
+                    name, location = asked.result
+                    zone = make_zone(name, location, corners, size)
+                    zones.append(zone)
+                    if zone.floor:
+                        last_location = location
+                    # 立刻存檔：輸入法或視窗焦點常讓按鍵收不到，不能只靠按 s 儲存
+                    save_zones(path, zones)
+                    target = zone.location if zone.floor else "不是地面"
+                    print(f"已新增並儲存：{name} → {target}（共 {len(zones)} 個區域）")
+                    print("可以繼續在影像視窗框下一個區域。")
             if drag["done"]:
-                (x1, y1), (x2, y2) = drag["done"]
+                corners = drag["done"]
                 drag["done"] = None
-                if abs(x2 - x1) > 10 and abs(y2 - y1) > 10:
-                    name = input("區域名稱（例如 沙發前）：").strip()
-                    location = input(
-                        f"Temi 觀察點名稱（按 Enter 表示與區域同名；輸入 {NOT_FLOOR_MARK} 表示這裡不是地面，例如沙發、床）："
-                    ).strip() or name
-                    if name:
-                        rect = (min(x1, x2) / width, min(y1, y2) / height, max(x1, x2) / width, max(y1, y2) / height)
-                        rect = tuple(min(max(value, 0.0), 1.0) for value in rect)
-                        if location == NOT_FLOOR_MARK:
-                            zones.append(Zone(name, "", rect, floor=False))
-                            target = "不是地面"
-                        else:
-                            zones.append(Zone(name, location, rect))
-                            target = location
-                        # 立刻存檔：輸入法或視窗焦點常讓按鍵收不到，不能只靠按 s 儲存
-                        save_zones(path, zones)
-                        print(f"已新增並儲存：{name} → {target}（共 {len(zones)} 個區域）")
-            if key == ord("z") and zones:
+                (x1, y1), (x2, y2) = corners
+                if question is None and abs(x2 - x1) > 10 and abs(y2 - y1) > 10:
+                    print()
+                    question = (BackgroundQuestion(ask_zone, input, len(zones) + 1, last_location), corners, (width, height))
+            if question:
+                pass  # 輸入名稱時不處理按鍵，避免誤刪
+            elif key == ord("z") and zones:
                 removed = zones.pop()
                 save_zones(path, zones)
                 print(f"已移除並儲存：{removed.name}（共 {len(zones)} 個區域）")
             elif key in (ord("s"), ord("q")):
                 break
-            elif cv2.getWindowProperty(SETUP_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
+            if cv2.getWindowProperty(SETUP_WINDOW, cv2.WND_PROP_VISIBLE) < 1:
                 break  # 使用者按 × 關閉視窗
     except KeyboardInterrupt:
         pass

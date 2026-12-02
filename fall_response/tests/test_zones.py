@@ -242,5 +242,57 @@ class Display(unittest.TestCase):
         self.assertIsInstance(manager._planner, ZonePlanner)
 
 
+class NamingZones(unittest.TestCase):
+    """框選後問名稱：直接按 Enter 用預設值，而且在背景問，不會卡住影像視窗。"""
+
+    @staticmethod
+    def answers(*replies):
+        replies = iter(replies)
+        return lambda prompt: next(replies)
+
+    def test_enter_twice_uses_defaults(self):
+        from fall_response.zones import ask_zone
+
+        self.assertEqual(ask_zone(self.answers("", ""), 3, ""), ("區域3", "區域3"))
+
+    def test_enter_reuses_last_location(self):
+        from fall_response.zones import ask_zone
+
+        self.assertEqual(ask_zone(self.answers("沙發前", ""), 1, "livingroom"), ("沙發前", "livingroom"))
+
+    def test_typed_values_and_not_floor(self):
+        from fall_response.zones import NOT_FLOOR_MARK, ask_zone, make_zone
+
+        name, location = ask_zone(self.answers(" 床 ", NOT_FLOOR_MARK), 1, "livingroom")
+        zone = make_zone(name, location, ((100, 80), (20, 40)), (200, 160))
+        self.assertEqual(zone, Zone("床", "", (0.1, 0.25, 0.5, 0.5), floor=False))
+        floor_zone = make_zone("沙發前", "客廳", ((-5, 0), (250, 80)), (200, 160))
+        self.assertEqual(floor_zone, Zone("沙發前", "客廳", (0.0, 0.0, 1.0, 0.5)))
+
+    def test_question_runs_in_background(self):
+        import threading
+
+        from fall_response.zones import BackgroundQuestion
+
+        release = threading.Event()
+        question = BackgroundQuestion(lambda: release.wait(5) and "ok")
+        self.assertFalse(question.done)  # 主迴圈沒有被擋住
+        release.set()
+        question._thread.join(5)
+        self.assertTrue(question.done)
+        self.assertEqual(question.result, "ok")
+
+    def test_question_keeps_error(self):
+        from fall_response.zones import BackgroundQuestion
+
+        def fail():
+            raise EOFError
+
+        question = BackgroundQuestion(fail)
+        question._thread.join(5)
+        self.assertIsInstance(question.error, EOFError)
+        self.assertIsNone(question.result)
+
+
 if __name__ == "__main__":
     unittest.main()
