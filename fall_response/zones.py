@@ -144,10 +144,11 @@ def setup_frames(video) -> Iterator:
 
 def ask_zone(ask, index: int, last_location: str) -> tuple[str, str]:
     """問區域名稱和觀察點，直接按 Enter 就用預設值。回傳（名稱, 觀察點），觀察點為 "-" 代表不是地面。"""
-    name = ask(f"區域名稱（直接按 Enter = 區域{index}）：").strip() or f"區域{index}"
+    name = ask(f"[1/2] 區域名稱，只是給你看的標籤，例如 沙發前（直接按 Enter = 區域{index}）：").strip() or f"區域{index}"
     default = last_location or name
     location = ask(
-        f"Temi 觀察點（直接按 Enter = {default}；輸入 {NOT_FLOOR_MARK} 表示這裡不是地面，例如沙發、床）："
+        f"[2/2] Temi 要去的地點，要和 Temi 上儲存的地點同名，例如 livingroom"
+        f"（直接按 Enter = {default}；輸入 {NOT_FLOOR_MARK} 表示這裡不是地面，例如沙發、床）："
     ).strip() or default
     return name, location
 
