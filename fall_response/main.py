@@ -123,6 +123,18 @@ def load_near_person_map(args: argparse.Namespace):
     return floor_map
 
 
+def check_near_person_app(robot, floor_map) -> None:
+    """確認 Temi 上裝的是支援座標派遣的 App（有 /position 的新版）。"""
+    if not robot.supports_position():
+        raise ValueError("Temi 上的 App 不支援依座標移動，請重新安裝 temi_app/FallResponseServer.java 的新版")
+    try:
+        x, y = robot.position()
+        logging.info("派到傷患旁模式：Temi 目前在 (%.2f, %.2f)，停在傷患 %.1f 公尺外", x, y, floor_map.standoff_m)
+    except TemiAppError:
+        # App 剛開啟、Temi 還沒動過時查不到位置；跌倒時會改用地板中央判斷從哪個方向靠近
+        logging.warning("Temi 還沒回報目前位置（App 剛開啟時常見），讓 Temi 移動一下就會有")
+
+
 def build_detector(args: argparse.Namespace):
     """回傳 (偵測器, 取樣間隔, 沒看到人時的取樣間隔)。"""
     if args.detector == "motion":
@@ -286,8 +298,7 @@ def main() -> None:
             robot = TemiAppController(args.temi_app_url)
             robot.prepare(sorted(locations))
             if floor_map is not None:
-                x, y = robot.position()  # 確認 App 是支援座標派遣的版本
-                logging.info("派到傷患旁模式：Temi 目前在 (%.2f, %.2f)，停在傷患 %.1f 公尺外", x, y, floor_map.standoff_m)
+                check_near_person_app(robot, floor_map)
     except (RimError, TemiAppError, ValueError) as error:
         logging.error("%s", error)
         raise SystemExit(1)

@@ -188,7 +188,6 @@ python -m fall_response.main --source 0
 | `temi_app/` | Temi 上的 Java App：`FallResponseServer` 接收派遣指令並回報導航狀態，`MainActivity` 在 Temi 準備好後啟動服務 |
 | `fall_response/zones.py` | 跌倒區域判斷、選擇觀察點、框選區域的工具 |
 | `fall_response/floor_map.py` | 未來功能：畫面座標轉 Temi 地圖座標、計算傷患旁的停靠點、量測地板座標的工具 |
-| `temi_app/near_person/` | 未來功能：支援依座標移動的 Java App 版本 |
 | `fall_response/overlay.py` | 預覽畫面上的中文文字與區域框 |
 | `fall_response/app.py`、`main.py` | 主迴圈與命令列入口 |
 | `fall_response/tests/` | 單元測試 |
@@ -372,7 +371,7 @@ python -m fall_response.main --source 手機串流網址 --robot app --temi-app-
 2. **停靠點：** 從 Temi 目前位置往傷患的方向走，停在離傷患 `standoff_m`（預設 1 公尺）的地方，並轉向傷患。
 3. **備援：** 不知道跌倒位置、查不到 Temi 位置，或 Temi 走不到（回報 `abort`）時，改去原本該區域的觀察點。
 
-安裝、量測和測試步驟見 [temi_app/near_person/README.md](temi_app/near_person/README.md)。量好後執行：
+安裝、量測和測試步驟見 [temi_app/README.md](temi_app/README.md) 第 5 段。量好後執行：
 
 ```powershell
 python -m fall_response.main --source 手機串流網址 --robot app --temi-app-url http://TemiIP:8080 --near-person
