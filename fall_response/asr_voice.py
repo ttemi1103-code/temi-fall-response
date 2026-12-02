@@ -12,6 +12,7 @@ test_asr.py 跑在自己的虛擬環境（~/asr-project/.venv），所以這裡�
 import logging
 import os
 import queue
+from collections import deque
 import subprocess
 import threading
 import time
@@ -55,6 +56,7 @@ class AsrProcess:
         self._ready = threading.Event()
         self._listen_since = 0.0
         self._chunk_started: Optional[float] = None
+        self._recent_output: deque = deque(maxlen=15)  # ASR 停止時印出，方便找原因
 
     def start(self) -> None:
         """找不到 Python 或腳本時會丟出 OSError。"""
@@ -89,8 +91,13 @@ class AsrProcess:
             else:
                 if READY_TEXT in line:
                     self._ready.set()
+                self._recent_output.append(line)
                 logger.debug("[ASR] %s", line)
-        logger.warning("ASR 程式已結束，結束代碼：%s", self._process.wait())
+        code = self._process.wait()
+        if code == 0 or not self._recent_output:
+            logger.warning("ASR 程式已結束，結束代碼：%s", code)
+        else:
+            logger.warning("ASR 程式已結束，結束代碼：%s。最後的輸出：\n%s", code, "\n".join(self._recent_output))
 
     @property
     def running(self) -> bool:
