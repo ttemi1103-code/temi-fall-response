@@ -1,21 +1,19 @@
 """把 asr/test_asr.py 接成語音層使用的 VoiceClient。
 
-test_asr.py 跑在自己的虛擬環境（~/asr-project/.venv），所以這裡用子程序啟動它，
-和 asr/ASRRunner.java 一樣讀取 `ASR_RESULT:` 開頭的輸出。
+test_asr.py 跑在自己的虛擬環境（~/asr-project/.venv），所以這裡用子程序以 --on-demand 模式
+啟動它。模型載入很慢，所以程式啟動時就啟動 ASR，之後一直保持執行，但平常不收音；
+問完話才送出「LISTEN <編號> <秒數>」請它錄音並辨識，結果用 ASR_RESULT:、ASR_DONE: 讀回。
 
-模型載入很慢，所以程式啟動時就開始執行 ASR，之後一直保持執行；只有在語音確認期間
-才保留辨識結果，其他時間辨識到的文字直接丟掉，不寫入任何紀錄。
-
-問完話才開始收集，而且只收「問完話之後才開始錄」的片段，避免把 Temi 或電腦唸問題的
-聲音當成長者的回答。
+問完話才開始錄，所以不會錄到 Temi 或電腦唸問題的聲音；也不會像持續收音那樣，
+長者剛好在 ASR 辨識上一段的空檔回答而整句漏掉。
 """
 import logging
 import os
 import queue
-from collections import deque
 import subprocess
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
@@ -23,10 +21,12 @@ from .response_layers import MANDARIN, TAIWANESE, Speaker
 
 logger = logging.getLogger(__name__)
 
+READY_PREFIX = "ASR_READY"
+WINDOW_PREFIX = "ASR_WINDOW:"
 RESULT_PREFIX = "ASR_RESULT:"
-RECORDING_PREFIX = "ASR_RECORDING:"  # 後面是這段錄音開始的時間（time.time()）
-DEFAULT_FOLLOWUP_S = 6.0
-READY_TEXT = "開始持續收音"  # test_asr.py 載入模型後印出的訊息
+DONE_PREFIX = "ASR_DONE:"
+DEFAULT_WINDOW_S = 6.0  # 每次收音的秒數；長者通常問完就回答，6 秒足夠說一句話
+MIN_WINDOW_S = 2.0  # 剩下的時間比這個短就不再收音
 
 # 台語文字請由會說台語的組員確認，並依實際使用的語音服務調整寫法
 VOICE_QUESTIONS = {
@@ -44,18 +44,21 @@ def default_asr_script() -> Path:
     return Path.home() / "asr-project" / "test_asr.py"
 
 
+def asr_command(python, script) -> list[str]:
+    return [str(python), "-u", str(script), "--on-demand"]
+
+
 class AsrProcess:
-    """在背景持續執行 ASR 程式，並收集辨識結果。"""
+    """在背景執行 test_asr.py --on-demand，需要時請它收音一次並取回辨識結果。"""
 
     def __init__(self, command: Sequence[str], cwd: Optional[Path] = None):
         self._command = list(command)
         self._cwd = cwd
         self._process: Optional[subprocess.Popen] = None
-        self._results: "queue.Queue[str]" = queue.Queue()
-        self._listening = threading.Event()
+        self._events: "queue.Queue[tuple[str, Optional[str]]]" = queue.Queue()  # (收音編號, 文字；None 代表結束)
         self._ready = threading.Event()
-        self._listen_since = 0.0
-        self._chunk_started: Optional[float] = None
+        self._window: Optional[str] = None
+        self._next_window = 0
         self._recent_output: deque = deque(maxlen=15)  # ASR 停止時印出，方便找原因
 
     def start(self) -> None:
@@ -64,7 +67,7 @@ class AsrProcess:
         self._process = subprocess.Popen(
             self._command,
             cwd=self._cwd,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -77,20 +80,18 @@ class AsrProcess:
     def _read_output(self) -> None:
         for line in self._process.stdout:
             line = line.strip()
-            if line.startswith(RECORDING_PREFIX):
-                try:
-                    self._chunk_started = float(line[len(RECORDING_PREFIX):])
-                except ValueError:
-                    self._chunk_started = None
+            if line.startswith(READY_PREFIX):
+                self._ready.set()
+            elif line.startswith(WINDOW_PREFIX):
+                self._window = line[len(WINDOW_PREFIX):].strip()
             elif line.startswith(RESULT_PREFIX):
                 text = line[len(RESULT_PREFIX):].strip()
-                # 舊版 test_asr.py 沒有印出錄音時間，這時無法判斷，只好照收
-                fresh = self._chunk_started is None or self._chunk_started >= self._listen_since
-                if text and fresh and self._listening.is_set():
-                    self._results.put(text)
+                if text and self._window is not None:
+                    self._events.put((self._window, text))
+            elif line.startswith(DONE_PREFIX):
+                self._events.put((line[len(DONE_PREFIX):].strip(), None))
+                self._window = None
             else:
-                if READY_TEXT in line:
-                    self._ready.set()
                 self._recent_output.append(line)
                 logger.debug("[ASR] %s", line)
         code = self._process.wait()
@@ -106,44 +107,50 @@ class AsrProcess:
     def wait_ready(self, timeout_s: float) -> bool:
         return self._ready.wait(timeout_s)
 
-    def begin(self) -> None:
-        """開始保留辨識結果；先清掉之前留下的結果。"""
-        self._drain()
-        self._listen_since = time.time()
-        self._listening.set()
+    def listen(self, seconds: float) -> str:
+        """請 ASR 現在開始收音 seconds 秒，回傳這次收音的編號；ASR 已停止時丟出 RuntimeError。"""
+        self._next_window += 1
+        window = str(self._next_window)
+        try:
+            self._process.stdin.write(f"LISTEN {window} {seconds:.1f}\n")
+            self._process.stdin.flush()
+        except (AttributeError, OSError, ValueError) as error:
+            raise RuntimeError("語音辨識程式沒有在執行") from error
+        return window
 
-    def end(self) -> None:
-        self._listening.clear()
-        self._drain()
-
-    def next_result(self, timeout_s: float) -> Optional[str]:
-        """等待下一段辨識文字；逾時回傳 None，ASR 程式已停止時丟出 RuntimeError。"""
+    def wait_window(self, window: str, timeout_s: float) -> tuple[list[str], bool]:
+        """等這次收音的辨識結果；回傳（文字, 是否已辨識完）。ASR 已停止時丟出 RuntimeError。"""
+        texts = []
         deadline = time.monotonic() + timeout_s
         while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return texts, False
             try:
-                return self._results.get(timeout=min(0.2, max(0.0, deadline - time.monotonic())))
+                got, text = self._events.get(timeout=min(0.2, remaining))
             except queue.Empty:
-                pass
-            if not self.running:
-                raise RuntimeError("語音辨識程式沒有在執行")
-            if time.monotonic() >= deadline:
-                return None
+                if not self.running:
+                    raise RuntimeError("語音辨識程式沒有在執行")
+                continue
+            if got != window:
+                continue  # 之前逾時沒等到的收音，結果已經過時
+            if text is None:
+                return texts, True
+            texts.append(text)
 
     def close(self) -> None:
-        self._listening.clear()
+        if self._process is None:
+            return
+        try:
+            self._process.stdin.close()
+        except OSError:
+            pass
         if self.running:
             self._process.terminate()
             try:
                 self._process.wait(5)
             except subprocess.TimeoutExpired:
                 self._process.kill()
-
-    def _drain(self) -> None:
-        while True:
-            try:
-                self._results.get_nowait()
-            except queue.Empty:
-                return
 
 
 # 依序比對，較長的詞放前面，避免「膝蓋」被當成「膝」
@@ -193,34 +200,22 @@ def _match(text: str, false_words: Sequence[str], true_words: Sequence[str]) -> 
 def listen_for_answer(
     asr,
     timeout_s: float,
-    followup_s: float = DEFAULT_FOLLOWUP_S,
+    window_s: float = DEFAULT_WINDOW_S,
     clock: Callable[[], float] = time.monotonic,
 ) -> tuple[str, Optional[float]]:
-    """問完話後呼叫：收集辨識文字，直到長者說完或時間到。
+    """問完話後呼叫：請 ASR 收音並辨識，沒聽到就再收一次，直到聽到回答或時間到。
 
-    回傳（回答文字, 第一段文字出現前經過的秒數）；沒有回答時是（"", None）。
-    收到文字後 followup_s 秒內沒有新的文字就算說完。test_asr.py 收音 3 秒後才辨識，
-    辨識期間不收音，所以兩段結果之間會隔好幾秒，followup_s 不能設太短。
-    ASR 程式停止時丟出 RuntimeError。
+    回傳（回答文字, 問完話到取得文字經過的秒數）；沒有回答時是（"", None）。
+    timeout_s 包含收音和辨識的時間，CPU 辨識慢時要留夠時間。ASR 程式停止時丟出 RuntimeError。
     """
-    asr.begin()
     started = clock()
     deadline = started + timeout_s
-    texts, first_at = [], None
-    try:
-        while clock() < deadline:
-            remaining = deadline - clock()
-            text = asr.next_result(min(followup_s, remaining) if texts else remaining)
-            if text is None:
-                if texts:
-                    break
-                continue
-            texts.append(text)
-            if first_at is None:
-                first_at = clock()
-    finally:
-        asr.end()
-    return "".join(texts), (None if first_at is None else first_at - started)
+    while deadline - clock() >= MIN_WINDOW_S:
+        window = asr.listen(min(window_s, deadline - clock()))
+        texts, _ = asr.wait_window(window, max(0.0, deadline - clock()))
+        if texts:
+            return "".join(texts), clock() - started
+    return "", None
 
 
 class AsrVoiceClient:
@@ -230,19 +225,19 @@ class AsrVoiceClient:
         self,
         asr,
         speaker: Speaker,
-        followup_s: float = DEFAULT_FOLLOWUP_S,
+        window_s: float = DEFAULT_WINDOW_S,
         clock: Callable[[], float] = time.monotonic,
     ):
         self._asr = asr
         self._speaker = speaker
-        self._followup_s = followup_s
+        self._window_s = window_s
         self._clock = clock
 
     def confirm_voice(self, incident_time: str, location: str, language: str, timeout_s: float) -> dict:
         deadline = self._clock() + timeout_s
         self._speaker.speak(VOICE_QUESTIONS[language], language)
         transcript, latency = listen_for_answer(
-            self._asr, max(0.0, deadline - self._clock()), self._followup_s, self._clock
+            self._asr, max(0.0, deadline - self._clock()), self._window_s, self._clock
         )
         if not transcript:
             return {"responded": False, "language": language}

@@ -22,31 +22,25 @@ class FakeClock:
 
 
 class FakeAsr:
-    """依序回傳辨識結果；每項是 (經過秒數, 文字)，文字為 None 代表這段時間沒有辨識到內容。"""
+    """每次收音依序取一項 (收音加辨識花的秒數, 辨識出的文字)；文字為空字串代表沒聽到。"""
 
-    def __init__(self, clock, script=(), error=None):
-        self.clock, self.script, self.error = clock, list(script), error
-        self.listening = False
-        self.waits = []
+    def __init__(self, clock, windows=(), error=None):
+        self.clock, self.windows, self.error = clock, list(windows), error
+        self.requests = []
 
-    def begin(self):
-        self.listening = True
-
-    def end(self):
-        self.listening = False
-
-    def next_result(self, timeout_s):
-        self.waits.append(timeout_s)
+    def listen(self, seconds):
         if self.error:
             raise self.error
-        if not self.script or self.script[0][0] > timeout_s:
+        self.requests.append(seconds)
+        return str(len(self.requests))
+
+    def wait_window(self, window, timeout_s):
+        cost, text = self.windows.pop(0) if self.windows else (self.requests[-1] + 1.0, "")
+        if cost > timeout_s:
             self.clock.now += timeout_s
-            if self.script:
-                self.script[0] = (self.script[0][0] - timeout_s, self.script[0][1])
-            return None
-        delay, text = self.script.pop(0)
-        self.clock.now += delay
-        return text
+            return [], False
+        self.clock.now += cost
+        return ([text] if text else []), True
 
 
 class FakeSpeaker:
@@ -89,14 +83,15 @@ class AsrVoiceClientTest(unittest.TestCase):
         self.clock = FakeClock()
 
     def confirm(self, asr, speaker=None, timeout_s=20.0, language=MANDARIN):
-        client = AsrVoiceClient(asr, speaker or FakeSpeaker(), followup_s=6.0, clock=self.clock)
+        client = AsrVoiceClient(asr, speaker or FakeSpeaker(), window_s=6.0, clock=self.clock)
         return client.confirm_voice("2026-11-04T14:32:00", "客廳", language, timeout_s)
 
-    def test_asks_question_then_collects_answer(self):
+    def test_asks_question_then_listens(self):
         speaker = FakeSpeaker()
-        asr = FakeAsr(self.clock, [(4.0, "我右膝很痛"), (5.0, "站不起來")])
+        asr = FakeAsr(self.clock, [(9.0, "我右膝很痛站不起來")])
         result = self.confirm(asr, speaker, language=TAIWANESE)
         self.assertEqual(speaker.said, [(VOICE_QUESTIONS[TAIWANESE], TAIWANESE)])
+        self.assertEqual(asr.requests, [6.0])
         self.assertEqual(result, {
             "responded": True,
             "transcript": "我右膝很痛站不起來",
@@ -104,32 +99,40 @@ class AsrVoiceClientTest(unittest.TestCase):
             "can_stand_up": False,
             "needs_help": None,
             "language": TAIWANESE,
-            "response_latency_s": 4.0,
+            "response_latency_s": 9.0,
         })
-        self.assertFalse(asr.listening)
+
+    def test_listens_again_when_nothing_heard(self):
+        asr = FakeAsr(self.clock, [(7.0, ""), (7.0, "我沒事")])
+        result = self.confirm(asr)
+        self.assertEqual(result["transcript"], "我沒事")
+        self.assertEqual(asr.requests, [6.0, 6.0])
 
     def test_no_answer_before_timeout(self):
-        result = self.confirm(FakeAsr(self.clock), timeout_s=10.0)
+        asr = FakeAsr(self.clock)
+        result = self.confirm(asr, timeout_s=10.0)
         self.assertEqual(result, {"responded": False, "language": MANDARIN})
         self.assertLessEqual(self.clock.now, 10.0)
 
-    def test_stops_waiting_after_elder_finishes(self):
-        asr = FakeAsr(self.clock, [(2.0, "我沒事"), (10.0, "這段不會被收進來")])
-        result = self.confirm(asr)
-        self.assertEqual(result["transcript"], "我沒事")
-        self.assertAlmostEqual(self.clock.now, 8.0)
+    def test_last_window_is_shortened_to_fit(self):
+        asr = FakeAsr(self.clock, [(7.0, "")])
+        self.confirm(asr, timeout_s=10.0)
+        self.assertEqual(asr.requests, [6.0, 3.0])
+
+    def test_recognition_too_slow_counts_as_no_answer(self):
+        asr = FakeAsr(self.clock, [(25.0, "太晚才辨識完")])
+        self.assertFalse(self.confirm(asr, timeout_s=20.0)["responded"])
 
     def test_speaking_time_counts_toward_timeout(self):
         speaker = FakeSpeaker(self.clock, cost=5.0)
         asr = FakeAsr(self.clock)
         self.confirm(asr, speaker, timeout_s=10.0)
-        self.assertEqual(asr.waits, [5.0])
+        self.assertEqual(asr.requests[0], 5.0)
 
-    def test_asr_error_propagates_and_stops_listening(self):
+    def test_asr_error_propagates(self):
         asr = FakeAsr(self.clock, error=RuntimeError("語音辨識程式沒有在執行"))
         with self.assertRaises(RuntimeError):
             self.confirm(asr)
-        self.assertFalse(asr.listening)
 
 
 class IncidentWithAsrTest(unittest.TestCase):
@@ -142,7 +145,7 @@ class IncidentWithAsrTest(unittest.TestCase):
         return manager.handle(EVENT), notifier
 
     def test_answer_goes_into_summary(self):
-        record, notifier = self.run_incident(FakeAsr(None, [(3.0, "我右膝很痛，站不起來")]))
+        record, notifier = self.run_incident(FakeAsr(None, [(8.0, "我右膝很痛，站不起來")]))
         self.assertEqual(record.outcome, Outcome.SUMMARY_SENT)
         summary = build_summary(record)
         self.assertEqual(summary["回應方式"], "語音")
@@ -158,70 +161,60 @@ class IncidentWithAsrTest(unittest.TestCase):
         self.assertIsNone(record.body_status)
 
 
+# 模擬 test_asr.py --on-demand：收到 LISTEN 才「收音」，回傳的文字帶有收音編號
 FAKE_ASR = textwrap.dedent("""
     import sys, time
     print("載入模型中...", flush=True)
-    print("開始持續收音，按 Ctrl+C 停止...", flush=True)
-    count = int(sys.argv[1])
-    for index in range(count):
-        time.sleep(0.2)
-        print(f"ASR_RESULT:第{index}段", flush=True)
-    if count:
-        time.sleep(30)
-""")
-
-
-# 每段「辨識結果」就是這段錄音開始的時間，方便檢查有沒有收到問話前就開始錄的片段
-FAKE_ASR_WITH_RECORDING_TIME = textwrap.dedent("""
-    import time
-    print("開始持續收音，按 Ctrl+C 停止...", flush=True)
-    for _ in range(100):
-        started = time.time()
-        print(f"ASR_RECORDING:{started:.3f}", flush=True)
-        time.sleep(0.3)
-        print(f"ASR_RESULT:{started:.3f}", flush=True)
+    if sys.argv[1] == "crash":
+        print("ASR_READY 等待收音指令", flush=True)
+        raise SystemExit("麥克風打不開")
+    print("ASR_READY 等待收音指令", flush=True)
+    for line in sys.stdin:
+        _, window, seconds = line.split()
+        print(f"ASR_WINDOW:{window}", flush=True)
+        print("正在收音...", flush=True)
+        time.sleep(float(seconds))
+        if window != "2":
+            print(f"ASR_RESULT:第{window}次", flush=True)
+        print(f"ASR_DONE:{window}", flush=True)
 """)
 
 
 class AsrProcessTest(unittest.TestCase):
-    """用一個假的 ASR 腳本實際啟動子程序，確認輸出的讀取方式。"""
+    """用假的 ASR 腳本實際啟動子程序，確認指令與輸出的讀取方式。"""
 
-    def start(self, count):
-        asr = AsrProcess([sys.executable, "-c", FAKE_ASR, str(count)])
+    def start(self, mode="normal"):
+        asr = AsrProcess([sys.executable, "-c", FAKE_ASR, mode])
         asr.start()
         self.addCleanup(asr.close)
         self.assertTrue(asr.wait_ready(5))
         return asr
 
-    def test_only_keeps_results_while_listening(self):
-        asr = self.start(30)
-        time.sleep(0.5)  # 這段時間的結果都應該被丟掉
-        asr.begin()
-        first = asr.next_result(2)
-        self.assertRegex(first, r"^第\d+段$")
-        self.assertGreater(int(first[1:-1]), 0)
-        asr.end()
+    def test_listen_returns_text(self):
+        asr = self.start()
+        window = asr.listen(0.2)
+        self.assertEqual(asr.wait_window(window, 5), (["第1次"], True))
 
-    def test_drops_chunk_recorded_before_listening(self):
-        asr = AsrProcess([sys.executable, "-c", FAKE_ASR_WITH_RECORDING_TIME])
-        asr.start()
-        self.addCleanup(asr.close)
-        self.assertTrue(asr.wait_ready(5))
-        time.sleep(0.45)  # 讓 begin() 落在某段錄音的中間
-        asr.begin()
-        listen_since = time.time()
-        for _ in range(3):
-            self.assertGreaterEqual(float(asr.next_result(2)), listen_since - 0.01)
-        asr.end()
+    def test_window_without_text(self):
+        asr = self.start()
+        asr.wait_window(asr.listen(0.1), 5)
+        self.assertEqual(asr.wait_window(asr.listen(0.1), 5), ([], True))
+
+    def test_ignores_window_that_timed_out(self):
+        asr = self.start()
+        first = asr.listen(0.5)
+        self.assertEqual(asr.wait_window(first, 0.1), ([], False))
+        asr.listen(0.1)  # 第 2 次沒有文字
+        third = asr.listen(0.1)
+        self.assertEqual(asr.wait_window(third, 5), (["第3次"], True))
 
     def test_raises_when_process_stopped(self):
-        asr = self.start(0)
-        asr.begin()
+        asr = self.start("crash")
         with self.assertRaises(RuntimeError):
-            asr.next_result(5)
+            asr.wait_window(asr.listen(1), 5)
 
     def test_close_stops_process(self):
-        asr = self.start(30)
+        asr = self.start()
         asr.close()
         self.assertFalse(asr.running)
 

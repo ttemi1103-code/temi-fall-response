@@ -46,7 +46,7 @@ import event_reporter as c2          # noqa: E402
 import gesture_recognizer as c1      # noqa: E402
 import mock_temi                     # noqa: E402
 from fall_response.asr_voice import (  # noqa: E402
-    AsrProcess, default_asr_python, default_asr_script, listen_for_answer,
+    AsrProcess, asr_command, default_asr_python, default_asr_script, listen_for_answer,
 )
 
 C2_URL = f"http://127.0.0.1:{c2.CONFIG['PORT']}"
@@ -105,7 +105,7 @@ def simulate_voice(event_id: str) -> bool:
 
 def start_asr(python: str, script: str, ready_timeout: float) -> AsrProcess:
     """在背景啟動 asr/test_asr.py；模型載入很慢，所以流程開始前先啟動並等它就緒"""
-    asr = AsrProcess([python, "-u", script], cwd=os.path.dirname(os.path.abspath(script)))
+    asr = AsrProcess(asr_command(python, script), cwd=os.path.dirname(os.path.abspath(script)))
     try:
         asr.start()
     except OSError as e:
@@ -122,8 +122,8 @@ def asr_voice(event_id: str, asr: AsrProcess, seconds: float) -> bool:
     answers = []
     try:
         for q in VOICE_QUESTIONS:
-            c1.speak(q)          # 唸完才返回；之後才開始收集，避免收到電腦自己的聲音
-            print(f"🎤 收音中（最多 {seconds:.0f} 秒）...")
+            c1.speak(q)          # 唸完才返回；之後才開始收音，避免收到電腦自己的聲音
+            print(f"🎤 請回答（收音 6 秒後辨識；最多等 {seconds:.0f} 秒，沒聽到會再收一次）...")
             text, _ = listen_for_answer(asr, seconds)
             print(f"長者回答：{'「' + text + '」' if text else '（沒有回應）'}")
             if text:

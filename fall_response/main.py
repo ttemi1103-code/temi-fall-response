@@ -10,7 +10,7 @@ from collections import deque
 from pathlib import Path
 
 from .app import FallMonitorApp, run_gesture_demo
-from .asr_voice import AsrProcess, AsrVoiceClient, default_asr_python, default_asr_script
+from .asr_voice import AsrProcess, AsrVoiceClient, asr_command, default_asr_python, default_asr_script
 from .fall_detector import FallDetector, FallState
 from .gesture_recognizer import GestureRecognizer
 from .incident import IncidentManager, SimulatedLayer, SimulatedNotifier, SimulatedPlanner, SimulatedRobot
@@ -52,7 +52,7 @@ def build_voice_client(args: argparse.Namespace, closables: list):
     if args.voice == "simulated":
         return SimulatedVoiceClient(args.simulate_voice_response)
     script = Path(args.asr_script)
-    asr = AsrProcess([args.asr_python, "-u", str(script)], cwd=script.parent)
+    asr = AsrProcess(asr_command(args.asr_python, script), cwd=script.parent)
     try:
         asr.start()
     except OSError as error:

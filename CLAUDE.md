@@ -56,7 +56,7 @@ VideoSource → PoseEstimator → FallDetector ─(FallEvent)→ IncidentManager
 - **`FallEvent`：** `wall_time` 是開始跌倒的時間；`onset_delay_s` 是從開始跌倒到判定經過的秒數，`timeline["total_s"]` 會把它加進總應變時間；`position_px` 是畫面像素座標，不是 Temi 地圖座標。
 - **`ResponseLayer.confirm(record, timeout_s) -> LayerResult`：** 必須在 `timeout_s` 內返回。`IncidentManager` 會在逾時加 `grace_s` 後放棄等待，但無法終止該執行緒。丟出例外會被記錄，流程繼續。
 - **`VoiceClient.confirm_voice()`：** 只有 `"responded": true`（布林值）才算有回應；欄位格式見 README「語音模組串接方式」。`language` 為 `zh-TW` 或 `nan-TW`。
-- **ASR 子程序：** `asr_voice.py`（`fall_response` 和 `c2_event_report/run_flow.py` 共用）依賴 `test_asr.py` 印出的 `ASR_RESULT:<文字>`、`ASR_RECORDING:<開始時間>` 和就緒訊息「開始持續收音」，修改 `test_asr.py` 的輸出時要一起更新。只採用問完話之後才開始錄的片段，避免把問話的聲音當成回答，這會影響「有沒有語音回應」，不要拿掉。ASR 用自己的虛擬環境（`~/asr-project/.venv`），不要把它的套件加進主程式的 `requirements.txt`。
+- **ASR 子程序：** `asr_voice.py`（`fall_response` 和 `c2_event_report/run_flow.py` 共用）以 `test_asr.py --on-demand` 啟動 ASR：問完話才從標準輸入送 `LISTEN <編號> <秒數>`，讀回 `ASR_READY`、`ASR_WINDOW:`、`ASR_RESULT:`、`ASR_DONE:`，修改 `test_asr.py` 的輸入輸出時要一起更新。不要改回持續收音：持續收音會錄到問話的聲音（誤判有回應），也會在辨識上一段的空檔漏掉長者的回答（誤判沒回應）。ASR 用自己的虛擬環境（`~/asr-project/.venv`），不要把它的套件加進主程式的 `requirements.txt`。
 - **肢體結果：** 長者沒做到是 `BodyStatus.NOT_COMPLETED`（未能完成肢體指令）；鏡頭或程式出錯是 `UNAVAILABLE`，兩者不可混用。只接受舉手、揮手、點頭，搖頭不算完成指令。
 - **`RobotController.go_to()`：** 只在確定到達時回傳 `True`。`ObservationPlanner.choose()` 回傳的名稱要和 Temi 地圖上存的地點名稱一致。
 - **`Notifier.wait_for_ack()`：** 只有確定聯絡人已查看才回傳 `True`，否則流程會改為撥打。
