@@ -32,13 +32,29 @@ class MotionGate:
         剛看到動靜就立刻辨識；動靜後 hold_s 秒內每 idle_interval_s 秒辨識一次；
         其他時候只在 max_idle_s 到期時辨識。image 不是 numpy 影像時一律回傳 True。
         """
+        return self.decide(self.observe(image, timestamp), timestamp, since_last_estimate)
+
+    def observe(self, image: Any, timestamp: float) -> Optional[bool]:
+        """和上一張畫面相減，回傳有沒有動靜；image 不是 numpy 影像時回傳 None。
+
+        FallMonitorApp 每一格都呼叫，畫面上有人時也用來決定要不要加快辨識。
+        """
         small = self._shrink(image)
         if small is None:
-            return True
+            return None
         moved = self._changed(small)
         self._reference = small
         if moved:
             self._last_motion = timestamp
+        return moved
+
+    def moved_within(self, timestamp: float, seconds: float) -> bool:
+        """最近 seconds 秒內畫面有沒有動靜。"""
+        return self._last_motion is not None and timestamp - self._last_motion <= seconds
+
+    def decide(self, moved: Optional[bool], timestamp: float, since_last_estimate: Optional[float]) -> bool:
+        """沒人時要不要辨識，moved 是 observe() 的結果。"""
+        if moved is None or moved:
             return True
         recent = self._last_motion is not None and timestamp - self._last_motion <= self.config.hold_s
         if recent and (since_last_estimate is None or since_last_estimate >= self.idle_interval_s):
