@@ -7,7 +7,7 @@
 使用：python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080 --near-person
 量好後，在同一個量測視窗按 g，就能點畫面上任何地方派 Temi 過去，用來測試換算準不準。
 
-只有 Temi SDK（Java App）能依座標移動，RIM2 只能執行事先建立的任務。
+只有 Temi SDK（Java App）能依座標移動，所以要搭配 --robot app。
 """
 import argparse
 import json

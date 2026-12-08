@@ -14,7 +14,6 @@
 | 檔案 | 功能 |
 |---|---|
 | `FallResponseServer.java` | 和電腦溝通的 HTTP 服務（port 8080），收到派遣就呼叫 `robot.goTo()` 或 `robot.goToPosition()`，並記錄 SDK 回報的導航狀態與 Temi 目前位置 |
-| `MainActivity.java` | App 畫面：Temi 準備好後啟動服務，顯示電腦要連的網址和 Temi 上的地點 |
 
 ## 1. 建立專案並加入檔案
 
@@ -27,9 +26,27 @@
    ```gradle
    implementation 'com.robotemi:sdk:0.10.75'
    ```
-3. 把這個資料夾的 2 個 `.java` 檔複製到 `app/src/main/java/你的套件路徑/`。新專案自動產生的 `MainActivity.java` 用這裡的取代。
-4. 把兩個檔案第一行的 `package com.example.fallresponse;` 改成專案實際的套件名稱。
-5. 如果現有專案已經有自己的 `MainActivity`，就不要取代，把 `onRobotReady()` 和 `startServer()` 的內容合併進去。
+3. 把 `FallResponseServer.java` 複製到 `app/src/main/java/你的套件路徑/`，和專案原本的 `MainActivity`（`.kt` 或 `.java` 都可以）放在同一個資料夾。
+4. 把 `FallResponseServer.java` 第一行的 `package com.example.fallresponse;` 改成專案實際的套件名稱（和 `MainActivity` 第一行一樣）。
+5. 在 `MainActivity` 裡，Temi 準備好（`onRobotReady(true)`）時啟動服務。Kotlin 的寫法如下，已經加過就不用再加：
+
+   ```kotlin
+   class MainActivity : AppCompatActivity(), OnRobotReadyListener {
+       private val robot by lazy { Robot.getInstance() }
+       private var server: FallResponseServer? = null
+
+       override fun onStart() { super.onStart(); robot.addOnRobotReadyListener(this) }
+       override fun onStop() { super.onStop(); robot.removeOnRobotReadyListener(this) }
+
+       override fun onRobotReady(isReady: Boolean) {
+           if (isReady && server == null) {
+               server = FallResponseServer(robot).also { it.start() }  // port 8080
+           }
+       }
+
+       override fun onDestroy() { super.onDestroy(); server?.stop() }
+   }
+   ```
 
 ## 2. 修改 AndroidManifest.xml
 
@@ -53,7 +70,7 @@
    - 在 Temi 的「設定 → 開發人員工具」按「打開 ADB Port」，記下右上角的 IP。
    - 電腦執行 `adb connect TemiIP`，顯示 `connected to TemiIP:5555` 就成功；一次只能有一台電腦連。
    - Android Studio 的裝置選單會變成 `rockchip rk3288`，按綠色三角形執行，就會安裝到 Temi 上。
-2. Temi 準備好後，畫面會顯示「跌倒派遣服務已啟動」、電腦連線網址（例如 `http://192.168.50.20:8080`）和 Temi 上的地點。
+2. Temi 準備好後服務就會啟動。電腦連線網址是 `http://TemiIP:8080`，TemiIP 就是上面開 ADB Port 時看到的 IP。
 3. 電腦和 Temi 要連同一個 Wi-Fi。
 
 **App 要一直開在前景。** App 放到背景或被其他 App 取代時，電腦就連不到。

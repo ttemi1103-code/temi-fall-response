@@ -86,7 +86,7 @@ class ObservationPlanner(Protocol):
 
 
 class RobotController(Protocol):
-    # 無法回報實際抵達的實作（例如 RIM2）設為 False，摘要會標示「未確認抵達」
+    # 無法回報實際抵達的實作設為 False，摘要會標示「未確認抵達」
     confirms_arrival: bool
 
     def go_to(self, location: str, timeout_s: float) -> bool: ...

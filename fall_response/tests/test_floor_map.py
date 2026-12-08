@@ -244,7 +244,7 @@ class ClickToGo(unittest.TestCase):
         self.assertIs(manager._planner, manager._robot)
 
         with self.assertRaises(ValueError):
-            load_near_person_map(argparse.Namespace(robot="rim", floor_map="floor_map.json"))
+            load_near_person_map(argparse.Namespace(robot="simulated", floor_map="floor_map.json"))
 
     def test_startup_rejects_old_app_but_allows_unknown_position(self):
         from fall_response.main import check_near_person_app

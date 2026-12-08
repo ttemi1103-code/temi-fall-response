@@ -25,7 +25,7 @@ NOT_FLOOR_MARK = "-"  # 框選時觀察點輸入這個，代表這裡不是地�
 @dataclass(frozen=True)
 class Zone:
     name: str  # 跌倒區域，例如「沙發前」
-    location: str  # Temi 上儲存的觀察點，需和 temi_config.json 的 routes 一致；不是地面時為空字串
+    location: str  # Temi 上儲存的觀察點，需和 Temi 上儲存的地點名稱完全一致；不是地面時為空字串
     rect: tuple[float, float, float, float]  # 左、上、右、下，畫面比例 0～1
     floor: bool = True  # False 代表沙發、床等可以躺的地方，在這裡躺著不算倒在地上
 

@@ -2,7 +2,7 @@
 
 人因工程專題（B 班第三組）的程式。系統用固定鏡頭偵測跌倒，再依流程安排 Temi 到場確認，並把結果通知緊急聯絡人。
 
-> **目前進度：** 影像輸入、人體關節點辨識、跌倒偵測、跌倒區域判斷和主程式架構已完成。偵測到跌倒後可以透過 RIM2 派遣 Temi（需加上 `--robot rim`，尚未在實機上測試）。語音、肢體確認、LLM、通知仍是**模擬版本**，由其他組員負責，不會發出通知或撥打電話。
+> **目前進度：** 影像輸入、人體關節點辨識、跌倒偵測、跌倒區域判斷和主程式架構已完成。偵測到跌倒後可以透過 Temi 上的 Java App 派遣 Temi（加上 `--robot app --temi-app-url http://TemiIP:8080`），也可以用 `--near-person` 讓 Temi 停到傷患旁（需先量地板座標）。語音、肢體確認、LLM、通知仍是**模擬版本**，由其他組員負責，不會發出通知或撥打電話。
 
 ## 系統流程
 
@@ -108,12 +108,14 @@ python -m fall_response.main --source 0
 
 | 用途 | 指令 |
 |---|---|
-| 改用手機串流（網址依 App 而定） | `python -m fall_response.main --source "http://手機IP:8080/video"` |
+| 改用手機串流（DroidCam） | `python -m fall_response.main --source "http://手機IP:4747/video"` |
 | 用影片檔測試 | `python -m fall_response.main --source 實驗影片.mp4` |
 | 模擬長者有語音回應 | `python -m fall_response.main --source 0 --simulate-voice-response` |
 | 設定互動語言為台語 | `python -m fall_response.main --source 0 --language nan-TW` |
-| 試跑派遣，Temi 不會移動 | `python -m fall_response.main --source 0 --robot dry-run` |
-| 偵測到跌倒時真的派遣 Temi | `python -m fall_response.main --source 0 --robot rim`（設定方式見「派遣 Temi」） |
+| 列出 Temi 上的地點，Temi 不會移動 | `python -m fall_response.temi_app --url http://TemiIP:8080 --list` |
+| 偵測到跌倒時真的派遣 Temi 到觀察點 | `python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080`（見「派遣 Temi」） |
+| 量地板座標（點畫面派 Temi） | `python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080` |
+| 派 Temi 停到傷患旁 | 上面派遣指令最後加上 `--near-person`（要先量好地板座標） |
 | 不開預覽視窗 | 在指令最後加上 `--no-display` |
 | 改變取樣間隔（秒） | 加上 `--interval 2 --idle-interval 4` |
 | 改變躺地幾秒判定（秒） | 加上 `--lying-seconds 8`；快速掉落後的判定秒數用 `--fast-lying-seconds 3` |
@@ -201,11 +203,10 @@ python -m fall_response.main --source 0
 | `fall_response/fall_detector.py` | 跌倒偵測 |
 | `fall_response/response_layers.py` | 語音確認層（轉接語音組） |
 | `fall_response/incident.py` | 應變流程、逾時處理、事件摘要與紀錄 |
-| `fall_response/temi_rim.py` | 透過 RIM2 API 派遣 Temi |
 | `fall_response/temi_app.py` | 透過 Temi 上的 Java App 派遣 Temi，並等待抵達 |
-| `temi_app/` | Temi 上的 Java App：`FallResponseServer` 接收派遣指令並回報導航狀態，`MainActivity` 在 Temi 準備好後啟動服務 |
+| `temi_app/` | Temi 上的 Java App：`FallResponseServer.java` 接收派遣指令（地點或座標）並回報導航狀態，由 App 的 `MainActivity` 在 Temi 準備好後啟動 |
 | `fall_response/zones.py` | 跌倒區域判斷、選擇觀察點、框選區域的工具 |
-| `fall_response/floor_map.py` | 未來功能：畫面座標轉 Temi 地圖座標、計算傷患旁的停靠點、量測地板座標的工具 |
+| `fall_response/floor_map.py` | 畫面座標轉 Temi 地圖座標、計算傷患旁的停靠點、量測地板座標的工具 |
 | `fall_response/overlay.py` | 預覽畫面上的中文文字與區域框 |
 | `fall_response/app.py`、`main.py` | 主迴圈與命令列入口 |
 | `fall_response/tests/` | 單元測試 |
@@ -251,7 +252,7 @@ python -m fall_response.zones --source 0
 
 1. 在影像視窗中拖曳滑鼠，框出一個區域，例如沙發前的地板。
 2. 放開滑鼠後，點一下 PowerShell 視窗，輸入區域名稱，例如 `沙發前`；直接按 Enter 會自動命名為「區域1」「區域2」……。輸入名稱時影像視窗會繼續更新並顯示提示，不會卡住。
-3. 再輸入 Temi 觀察點名稱，例如 `客廳`；這個名稱要和 Temi 上儲存的地點、`temi_config.json` 的 `routes` 一致。直接按 Enter 會沿用上一個區域的觀察點（第一個區域則與區域同名）。
+3. 再輸入 Temi 觀察點名稱，例如 `客廳`；這個名稱要和 Temi 上儲存的地點完全一致（可用 `python -m fall_response.temi_app --url http://TemiIP:8080 --list` 查）。直接按 Enter 會沿用上一個區域的觀察點（第一個區域則與區域同名）。
 4. 重複以上步驟，框出所有區域。
 5. **（選用）框出不是地面的地方：** 框住沙發、床，觀察點輸入 `-`。框了以後，「在地上停留過久」會改成整個畫面都算地面、只排除這些地方，在任何地方慢慢癱倒都能偵測；Temi 不會被派到這些區域。
 6. 每新增一個區域就會自動儲存。框錯時點一下影像視窗並按 `z` 移除上一個；全部框完後按 `×` 關閉影像視窗，或在 PowerShell 按 `Ctrl+C` 結束。
@@ -284,84 +285,11 @@ python -m fall_response.main --source 0
 
 畫面上會顯示所有區域；人所在的區域會變成紅色框。偵測到跌倒時，終端機會顯示「跌倒位置在「沙發前」，派往觀察點「客廳」」。這時使用的是模擬版 Temi，不會連線，也不會移動。
 
-## 派遣 Temi（RIM2，備案）
+## 派遣 Temi
 
-主要派遣方式改為「派遣 Temi（Java App）」，因為 RIM2 無法回報 Temi 是否抵達，只能固定等待 `arrival_wait_s` 秒後就開始語音確認。RIM2 保留作為不需在 Temi 上安裝程式的遠端派遣備案，兩種方式用 `--robot` 切換，互不影響。
+偵測到跌倒後，電腦透過 Wi-Fi 直接通知 Temi 上的 Java App，App 用 Temi SDK 前往觀察點，**抵達後回報**，不用固定等待。
 
-偵測到跌倒後，程式會呼叫博鈞 RIM2 API，執行事先建立好的 eRoute 任務，讓 Temi 前往指定地點。預設使用模擬版本，加上 `--robot rim` 才會真的派遣。
-
-### 1. 在 RIM2 網站建立任務
-
-1. 先在 Temi 上儲存地點，例如 `客廳`。
-2. 登入 [rim2.mobisnet.com](https://rim2.mobisnet.com)，建立一個 eRoute，例如命名為 `跌倒應變-客廳`。
-3. 任務內容加入「前往地點」，選擇 `客廳`。
-
-### 2. 建立設定檔
-
-把 `temi_config.example.json` 複製一份，改名為 `temi_config.json`，填入 RIM2 的授權代碼、帳號和密碼：
-
-```powershell
-Copy-Item temi_config.example.json temi_config.json
-```
-
-| 欄位 | 說明 |
-|---|---|
-| `authsid`、`username`、`password` | RIM2 登入資料 |
-| `robot_name` | 機器人名稱，正式派遣時必填；`null` 只能用於 `--list`、`--check` 和試跑 |
-| `default_location` | 偵測到跌倒時前往的地點 |
-| `routes` | 地點對應的 eRoute 名稱，也可以直接填 eRoute 的數字 ID |
-| `arrival_wait_s` | 派遣後等幾秒才開始語音確認，請依實際移動時間調整 |
-
-`temi_config.json` 已列在 `.gitignore`，不會被 Git 上傳；用網頁上傳時也不要拖這個檔案。
-
-### 3. 確認連線與派遣
-
-先列出機器人和 eRoute，這一步不會移動 Temi：
-
-```powershell
-python -m fall_response.temi_rim --list
-```
-
-確認地點對應的任務存在，這一步也不會移動 Temi：
-
-```powershell
-python -m fall_response.temi_rim --check 客廳
-```
-
-### 4. 試跑：不移動 Temi
-
-```powershell
-python -m fall_response.main --source 0 --robot dry-run
-```
-
-偵測到跌倒時，程式會登入 RIM2 並找出要執行的任務，但**不會送出指令**。終端機顯示「【試跑】將派遣 Temi 前往 客廳（eRoute …），未送出指令」就代表區域、觀察點和任務都串接成功。
-
-### 5. 真的派遣
-
-**以下會讓 Temi 移動。** 先確認沒有其他組正在使用同一台 Temi，清空路線並注意周圍的人。
-
-```powershell
-python -m fall_response.temi_rim --go 客廳
-```
-
-```powershell
-python -m fall_response.main --source 0 --robot rim
-```
-
-偵測到跌倒後，終端機會顯示「派遣 Temi 前往 客廳」。
-
-### 限制
-
-- **無法確認是否抵達：** RIM2 只回覆任務已送到機器人，不回報 Temi 何時抵達。程式會等待 `arrival_wait_s` 秒後繼續，事件摘要標示為「已派遣（未確認抵達）」。若要真正確認抵達，需要在 Temi 上用 Java App 監聽導航狀態。
-- **共用帳號：** 這個 RIM2 帳號下有多台 Temi 和其他組的任務，不要修改或刪除別組的 eRoute。**`--robot rim` 和 `--go` 一定要填 `robot_name`**，沒填會拒絕派遣，避免派到別台 Temi；`--list`、`--check` 和試跑沒填時會暫時使用第一台。
-- **啟動時先檢查：** 使用 `dry-run` 或 `rim` 時，程式一啟動就會登入 RIM2，並確認每個觀察點都有對應任務。名稱寫錯會立刻顯示錯誤並停止，不用等到跌倒才發現。
-- **派遣失敗會直接撥打：** 例如 RIM2 連不上或 Temi 沒有回應時，會視為 Temi 無法到場，直接撥打聯絡人。
-
-## 派遣 Temi（Java App，主要方式）
-
-主要派遣方式。偵測到跌倒後，電腦透過 Wi-Fi 直接通知 Temi 上的 Java App，App 用 Temi SDK 前往觀察點，**抵達後回報**，不用固定等待。
-
-1. **App 端：** 把 `temi_app/` 的 2 個 `.java` 檔加進 Android Studio 專案並安裝到 Temi，步驟和實驗室測試順序見 [temi_app/README.md](temi_app/README.md)。
+1. **App 端：** 把 `temi_app/FallResponseServer.java` 加進 Android Studio 專案並安裝到 Temi，步驟和實驗室測試順序見 [temi_app/README.md](temi_app/README.md)。
 2. **確認連線：** 在 Temi 的「設定 → 開發者工具」找到 IP，執行（不會移動 Temi）：
 
 ```powershell
@@ -377,9 +305,9 @@ python -m fall_response.main --source 手機串流網址 --robot app --temi-app-
 
 啟動時會先確認所有觀察點都在 Temi 上；名稱錯誤會立刻停止。電腦和 Temi 要連同一個 Wi-Fi。
 
-## 派 Temi 到傷患旁（未來功能，尚未實測）
+## 派 Temi 到傷患旁（尚未在實機完整測試）
 
-原本只能派到事先存好的觀察點。這個功能依跌倒位置算出傷患的地圖座標，讓 Temi 停在傷患旁約 1 公尺、面向傷患的地方，方便語音和肢體確認。只能搭配 Java App，RIM2 無法依座標移動。
+原本只能派到事先存好的觀察點。這個功能依跌倒位置算出傷患的地圖座標，讓 Temi 停在傷患旁約 1 公尺、面向傷患的地方，方便語音和肢體確認。只能搭配 Java App（`--robot app`）。
 
 ```text
 跌倒位置（畫面像素）──透視轉換──▶ 傷患的地圖座標 ──▶ 往 Temi 目前位置的方向退 1 公尺 ──▶ goToPosition
