@@ -51,6 +51,7 @@ class FallUpdate:
     event: Optional[FallEvent] = None
     moving: bool = False  # 倒地確認中仍在動，判定會延後
     floor_down_s: float = 0.0  # 已在地面區域倒地幾秒（慢慢癱倒的計時）
+    people: tuple = ()  # 躺地判定：每個人的 PersonStatus，給畫面顯示
 
 
 class FallDetector:
