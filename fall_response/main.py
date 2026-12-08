@@ -10,7 +10,7 @@ from pathlib import Path
 
 from .app import FallMonitorApp
 from .fall_detector import FallDetector, FallState
-from .lying_detector import LyingConfig, LyingDetector
+from .lying_detector import LyingConfig, LyingDetector, lying_cues
 from .motion_gate import MotionGate
 from .incident import IncidentManager, SimulatedLayer, SimulatedNotifier, SimulatedPlanner, SimulatedRobot
 from .models import LEFT_HIP, LEFT_SHOULDER, RIGHT_HIP, RIGHT_SHOULDER
@@ -18,7 +18,6 @@ from .overlay import CHINESE_FONT, draw_zones
 from .pose_estimator import PoseEstimator
 from .response_layers import LANGUAGES, MANDARIN, SimulatedVoiceClient, VoiceLayer
 from .temi_app import TemiAppController, TemiAppError
-from .temi_rim import DEFAULT_CONFIG, ConfiguredPlanner, RimClient, RimError, RimRobotController, load_config
 from .video_input import VideoSource, parse_source
 from .floor_map import DEFAULT_FLOOR_MAP, NearPersonDispatch, load_floor_map
 from .zones import DEFAULT_ZONES, ZonePlanner, load_zones, locate, observation_zones
@@ -52,6 +51,24 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--idle-interval", type=float, help="畫面上沒看到人時的取樣間隔；預設 lying 為 3 秒")
     parser.add_argument("--lying-seconds", type=float, help="躺在地上幾秒判定為跌倒；預設 5 秒")
     parser.add_argument(
+        "--fast-lying-seconds", type=float, help="躺下前有快速掉落時，躺地幾秒就判定；預設 2 秒"
+    )
+    parser.add_argument("--lying-angle", type=float, help="軀幹與垂直線夾角超過幾度算躺著；預設 60")
+    parser.add_argument("--flat-aspect", type=float, help="身體外框寬/高超過多少算身體是橫的；預設 1.0")
+    parser.add_argument(
+        "--hip-position", type=float, help="髖部在身體外框由上往下的位置不超過多少才算躺著（坐著約 0.9）；預設 0.75"
+    )
+    parser.add_argument(
+        "--short-torso", type=float, help="軀幹長度/肩寬低於多少算朝鏡頭方向躺；預設 0.9"
+    )
+    parser.add_argument("--drop-speed", type=float, help="肩或髖往下掉多快算快速掉落（身體尺寸/秒）；預設 1.5")
+    parser.add_argument(
+        "--fast-interval",
+        type=float,
+        help="畫面有動靜時改成每隔幾秒辨識一次，用來量掉落速度；預設 0.2（每秒 5 次），0 代表不加快",
+    )
+    parser.add_argument("--max-people", type=int, default=3, help="最多同時辨識幾個人；預設 3（舊版固定 1）")
+    parser.add_argument(
         "--no-motion-gate",
         action="store_true",
         help="畫面沒人時也照常做關節點辨識（預設 lying 模式下沒人時只做畫面相減，有動靜才辨識）",
@@ -61,11 +78,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--simulate-voice-response", action="store_true", help="模擬長者有語音回應")
     parser.add_argument(
         "--robot",
-        choices=["simulated", "dry-run", "rim", "app"],
+        choices=["simulated", "app"],
         default="simulated",
-        help="dry-run：向 RIM2 查好任務但不送出，Temi 不會移動；rim：透過 RIM2 派遣；app：透過 Temi 上的 Java App 派遣",
+        help="simulated：不連 Temi，只寫紀錄；app：透過 Temi 上的 Java App 派遣（Temi 會移動）",
     )
-    parser.add_argument("--temi-config", default=str(DEFAULT_CONFIG), help="Temi 設定檔路徑（dry-run、rim 使用）")
     parser.add_argument("--temi-app-url", help="Temi Java App 的網址，例如 http://192.168.50.20:8080（app 使用）")
     parser.add_argument("--zones", default=str(DEFAULT_ZONES), help="跌倒區域設定檔，建立方式見 README")
     parser.add_argument(
@@ -77,16 +93,10 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def build_robot(args: argparse.Namespace, config) -> RimRobotController:
-    return RimRobotController(
-        RimClient(config), config, dry_run=args.robot == "dry-run", require_robot_name=args.robot == "rim"
-    )
-
-
 def build_incidents(args: argparse.Namespace, zones=(), robot=None, floor_map=None) -> IncidentManager:
     """組裝事件流程。語音、肢體、通知完成後，在這裡替換掉模擬版本。
 
-    robot 可傳入已在啟動時檢查過的 RimRobotController 或 TemiAppController。
+    robot 可傳入已在啟動時檢查過的 TemiAppController。
     floor_map 有值且使用 --robot app 時，改為派 Temi 停到傷患旁。
     """
     observation = observation_zones(zones)
@@ -94,12 +104,7 @@ def build_incidents(args: argparse.Namespace, zones=(), robot=None, floor_map=No
     body = SimulatedLayer("肢體")  # 肢體確認由其他組員負責
     planner = SimulatedPlanner()
     fallback = "home base"
-    if args.robot in ("dry-run", "rim"):
-        config = load_config(args.temi_config)
-        fallback = config.default_location
-        planner = ConfiguredPlanner(fallback)
-        robot = robot or build_robot(args, config)
-    elif args.robot == "app":
+    if args.robot == "app":
         robot = robot or TemiAppController(args.temi_app_url)
         if observation:
             fallback = observation[0].location  # 位置不明時前往第一個框選區域的觀察點
@@ -115,7 +120,7 @@ def build_incidents(args: argparse.Namespace, zones=(), robot=None, floor_map=No
 def load_near_person_map(args: argparse.Namespace):
     """--near-person 的前置檢查：只能用 Java App 派遣，且地板座標要先量好。"""
     if args.robot != "app":
-        raise ValueError("--near-person 只能搭配 --robot app，RIM2 無法依座標移動")
+        raise ValueError("--near-person 只能搭配 --robot app")
     floor_map = load_floor_map(args.floor_map)
     if floor_map is None or not floor_map.complete:
         raise ValueError(f"地板座標尚未量好（{args.floor_map}），請先執行 python -m fall_response.floor_map")
@@ -143,8 +148,32 @@ def build_detector(args: argparse.Namespace):
         return FallDetector(), interval, args.idle_interval
     interval = 1.5 if args.interval is None else args.interval
     idle = max(interval, 3.0) if args.idle_interval is None else args.idle_interval
-    config = LyingConfig() if args.lying_seconds is None else LyingConfig(lying_seconds=args.lying_seconds)
-    return LyingDetector(config), interval, idle
+    return LyingDetector(lying_config(args)), interval, idle
+
+
+LYING_FLAGS = {
+    "lying_seconds": "lying_seconds",
+    "fast_lying_seconds": "fast_lying_seconds",
+    "lying_angle": "lying_angle_deg",
+    "flat_aspect": "flat_aspect",
+    "hip_position": "hip_position_max",
+    "short_torso": "short_torso_ratio",
+    "drop_speed": "drop_speed",
+}
+
+
+def lying_config(args: argparse.Namespace) -> LyingConfig:
+    """命令列有給的門檻才覆蓋 LyingConfig 的預設值。"""
+    values = {field: getattr(args, flag) for flag, field in LYING_FLAGS.items() if getattr(args, flag, None) is not None}
+    return LyingConfig(**values)
+
+
+def build_fast_interval(args: argparse.Namespace):
+    """lying 模式畫面有動靜時的辨識間隔；None 代表不加快（舊版 motion 本來就每一格都辨識）。"""
+    if args.detector != "lying":
+        return None
+    value = 0.2 if args.fast_interval is None else args.fast_interval
+    return value if value > 0 else None
 
 
 def build_motion_gate(args: argparse.Namespace, idle_interval):
@@ -154,17 +183,36 @@ def build_motion_gate(args: argparse.Namespace, idle_interval):
     return MotionGate(idle_interval_s=idle_interval or 0.0)
 
 
+def person_status(pose, update):
+    """找出這個人在 update.people 裡的判斷結果；找不到時回傳 None。"""
+    return next((person for person in update.people if person.pose is pose), None)
+
+
 def monitor_lines(pose, update, detector=None) -> list[str]:
     if isinstance(detector, LyingDetector):
         config = detector.config
         lines = [f"state: {update.state.value}"]
+        if len(update.people) > 1:
+            lines.append(f"people: {len(update.people)}")
         if pose is None:
             return lines + ["body: NOT DETECTED"]
         if not pose.torso_reliable:
             return lines + ["body: shoulders/hips NOT VISIBLE"]
+        status = person_status(pose, update)
+        cues = status.cues if status is not None else lying_cues(pose, config)
+        drop = status.drop_speed if status is not None else update.descent_speed
+        legs = f"{cues.hip_position:.2f}" if cues.legs_visible else "no legs"
+        required = f"fall >= {config.lying_seconds:.0f}"
+        if status is not None and status.fast_drop:
+            required = f"fall >= {config.fast_lying_seconds:.0f}, fast drop"
         return lines + [
-            f"angle: {pose.torso_angle_deg:.0f} (lying >= {config.lying_angle_deg:.0f})",
-            f"on floor: {update.floor_down_s:.0f}s (fall >= {config.lying_seconds:.0f})",
+            f"lying: {'YES (' + cues.reason + ')' if cues.lying else 'no'}",
+            f"angle: {cues.angle_deg:.0f} (lying >= {config.lying_angle_deg:.0f})",
+            f"aspect: {cues.aspect:.2f} (flat >= {config.flat_aspect:.2f})",
+            f"hip pos: {legs} (lying <= {config.hip_position_max:.2f})",
+            f"torso/shoulder: {cues.torso_ratio:.2f} (short <= {config.short_torso_ratio:.2f})",
+            f"drop: {drop:.2f} (fast >= {config.drop_speed:.2f})",
+            f"on floor: {update.floor_down_s:.0f}s ({required})",
         ]
     lines = [f"state: {update.state.value}", f"descent: {update.descent_speed:.2f} (fall >= 1.50)"]
     if pose is None:
@@ -225,9 +273,12 @@ def make_monitor_callback(show=None, alert_seconds: float = 5.0, peak_seconds: f
             banner = FALL_BANNER
         elif update.state is FallState.CONFIRMING:
             banner = CONFIRM_BANNER
+        extra = {}
         if zones:
-            return show(frame, pose, lines, banner, zones=zones, active=current_zone(zones, pose, frame))
-        return show(frame, pose, lines, banner)
+            extra.update(zones=zones, active=current_zone(zones, pose, frame))
+        if len(update.people) > 1:
+            extra["others"] = [person for person in update.people if person.pose is not pose]
+        return show(frame, pose, lines, banner, **extra)
 
     return callback
 
@@ -256,18 +307,31 @@ def draw_banner(image, text: str, color: tuple[int, int, int], fallback: str) ->
     image[top:height, 0:width] = np.array(bar)[:, :, ::-1]
 
 
-def show_frame(frame, pose, lines: list[str], banner=None, zones=(), active=None) -> bool:
+def draw_skeleton(image, pose, color) -> None:
+    import cv2
+
+    for a, b in SKELETON:
+        if pose.visible(a) and pose.visible(b):
+            start = (int(pose.landmarks[a].x), int(pose.landmarks[a].y))
+            end = (int(pose.landmarks[b].x), int(pose.landmarks[b].y))
+            cv2.line(image, start, end, color, 2)
+
+
+def show_frame(frame, pose, lines: list[str], banner=None, zones=(), active=None, others=()) -> bool:
+    """pose 是文字顯示的主要人物（綠色）；others 是其他人的 PersonStatus（淺藍色，躺著時標示秒數）。"""
     import cv2
 
     image = frame.image.copy()
     if zones:
         draw_zones(image, zones, active)
+    for person in others:
+        draw_skeleton(image, person.pose, (230, 180, 80))
+        if person.cues.lying:
+            x, y = person.pose.hip_mid
+            label = f"lying {person.lying_s:.0f}s" if person.lying_s > 0 else f"lying ({person.cues.reason})"
+            cv2.putText(image, label, (int(x), int(y)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
     if pose is not None:
-        for a, b in SKELETON:
-            if pose.visible(a) and pose.visible(b):
-                start = (int(pose.landmarks[a].x), int(pose.landmarks[a].y))
-                end = (int(pose.landmarks[b].x), int(pose.landmarks[b].y))
-                cv2.line(image, start, end, (80, 220, 80), 2)
+        draw_skeleton(image, pose, (80, 220, 80))
     for row, line in enumerate(lines):
         cv2.putText(image, line, (12, 30 + row * 28), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
     if banner is not None:
@@ -286,12 +350,7 @@ def main() -> None:
         locations = {zone.location for zone in observation_zones(zones)}
         if args.near_person:
             floor_map = load_near_person_map(args)
-        if args.robot in ("dry-run", "rim"):
-            # 先登入並查好所有觀察點的任務，名稱有誤時立刻停下，不要等到跌倒才發現無法派遣
-            config = load_config(args.temi_config)
-            robot = build_robot(args, config)
-            robot.prepare(sorted(locations | {config.default_location}))
-        elif args.robot == "app":
+        if args.robot == "app":
             if not args.temi_app_url:
                 raise ValueError("使用 --robot app 時要加上 --temi-app-url，例如 --temi-app-url http://TemiIP:8080")
             # 先確認 App 連得上，所有觀察點也都存在 Temi 上
@@ -299,7 +358,7 @@ def main() -> None:
             robot.prepare(sorted(locations))
             if floor_map is not None:
                 check_near_person_app(robot, floor_map)
-    except (RimError, TemiAppError, ValueError) as error:
+    except (TemiAppError, ValueError) as error:
         logging.error("%s", error)
         raise SystemExit(1)
     if zones:
@@ -307,7 +366,8 @@ def main() -> None:
     else:
         logging.info("尚未設定跌倒區域，跌倒時前往預設觀察點")
 
-    estimator = PoseEstimator(args.model)
+    # 舊版 FallDetector 只追蹤一個人，多辨識幾個人只會多花時間
+    estimator = PoseEstimator(args.model, num_poses=args.max_people if args.detector == "lying" else 1)
     source = VideoSource(parse_source(args.source))
     try:
         detector, interval, idle_interval = build_detector(args)
@@ -317,6 +377,9 @@ def main() -> None:
         gate = build_motion_gate(args, idle_interval)
         if gate is not None:
             logging.info("畫面沒人時只檢查有沒有動靜，有動靜才辨識關節點")
+        fast_interval = build_fast_interval(args)
+        if fast_interval is not None:
+            logging.info("畫面有動靜時每 %.1f 秒辨識一次，量掉落速度", fast_interval)
         app = FallMonitorApp(
             estimator,
             detector,
@@ -325,6 +388,7 @@ def main() -> None:
             sample_interval_s=interval,
             idle_interval_s=idle_interval,
             motion_gate=gate,
+            fast_interval_s=fast_interval,
         )
         app.run(source.frames(), callback)
     except KeyboardInterrupt:

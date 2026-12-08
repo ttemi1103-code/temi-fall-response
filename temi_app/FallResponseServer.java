@@ -42,7 +42,7 @@ import java.util.Locale;
  *
  * /position 和 /goto_position 讓 Temi 能依地圖座標走到任何位置（派到傷患旁、點畫面派遣）。
  * 依座標派遣的導航狀態一樣由 OnGoToLocationStatusChangedListener 回報，需在實機確認。
- * 使用方式見 MainActivity.java：在 onRobotReady(true) 之後呼叫 start()，在 onDestroy() 呼叫 stop()。
+ * 使用方式見 temi_app/README.md：在 MainActivity 的 onRobotReady(true) 之後呼叫 start()，在 onDestroy() 呼叫 stop()。
  * AndroidManifest.xml 需要 &lt;uses-permission android:name="android.permission.INTERNET" /&gt;。
  */
 public class FallResponseServer implements OnGoToLocationStatusChangedListener, OnCurrentPositionChangedListener {
