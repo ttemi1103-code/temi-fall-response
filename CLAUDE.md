@@ -76,7 +76,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 - **多人：** `estimator` 有 `estimate_all()` 且偵測器有 `update_poses()` 時，`FallMonitorApp` 傳入所有人並各自計算 `on_floor`；`FallUpdate.people` 是每個人的 `PersonStatus`，`on_frame` 收到的 `pose` 是躺地最久的人。判定後記住該位置，附近的人要先不是躺著才會再次計時（`reset()` 不清掉）。舊版 `FallDetector` 只用第一個人，`main.py` 這時設 `num_poses=1`。
 - **沒人時的動靜檢查：** lying 模式預設啟用 `MotionGate`（`--no-motion-gate` 關閉）。只在上一次沒看到人且偵測器為 `MONITORING` 時使用，躺地計時中照常辨識；剛有動靜立刻辨識，動靜後 `hold_s` 秒內每 `idle_interval_s` 秒辨識一次，否則每 `max_idle_s` 秒強制辨識一次。`Frame.image` 不是 numpy 影像時一律辨識。
 - **地面區域：** `update(pose, timestamp, on_floor)` 的 `on_floor` 由 `FallMonitorApp` 依 `floor_zones`（即 `zones.json` 的區域）和 `zones.hips_on_floor()` 計算：有 `floor=False` 的區域時整個畫面都算地面、只排除這些區域，否則只有跌倒區域算地面；沒有傳入區域時傳 `None`，`LyingDetector` 視整個畫面為地面，`FallDetector` 視為不在地面（「在地上停留過久」不會觸發）。`ZonePlanner` 和啟動檢查只用 `observation_zones()`，不會派 Temi 到 `floor=False` 的區域。
-- **派到傷患旁：** `NearPersonDispatch` 同時當 `planner` 和 `robot` 傳給 `IncidentManager`，所以不用改流程：`choose()` 回傳「傷患旁 (x=…, y=…, yaw=…)」並記住對應座標，`go_to()` 收到這個名稱就呼叫 `TemiAppController.go_to_position()`，失敗時在剩餘時間內改去觀察點。`floor_map.json` 的影像座標是畫面比例，地圖座標是公尺；`yaw` 單位（弧度）尚待實機確認。任何事件送出後，要先看到人站直才會重新計時，這個狀態不會被 `reset()` 清掉。
+- **派到傷患旁：** `NearPersonDispatch` 同時當 `planner` 和 `robot` 傳給 `IncidentManager`，所以不用改流程：`choose()` 回傳「傷患旁 (x=…, y=…, yaw=…)」並記住對應座標，`go_to()` 收到這個名稱就呼叫 `TemiAppController.go_to_position()`，失敗時在剩餘時間內改去觀察點。啟動時觀察點不在 Temi 上只會警告（固定地點模式仍會中止），這時派到傷患旁失敗或不知道傷患位置，Temi 停在原地、`go_to()` 回傳 `False`，流程直接撥打。`floor_map.json` 的影像座標是畫面比例，地圖座標是公尺；`yaw` 單位（弧度）尚待實機確認。任何事件送出後，要先看到人站直才會重新計時，這個狀態不會被 `reset()` 清掉。
 - **隱私：** 系統不儲存影像。`fall_response/logs/`、模型檔（`*.task`）和影片都已列在 `.gitignore`，不要上傳。
 
 ## 協作規範

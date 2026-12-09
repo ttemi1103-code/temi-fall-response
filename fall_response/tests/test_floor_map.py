@@ -151,6 +151,12 @@ class FakeApp:
         self.calls.append(("location", location))
         return True
 
+    def stop(self):
+        self.calls.append(("stop",))
+
+    def locations(self):
+        return ["home base", "討論區1"]
+
 
 class FixedPlanner:
     def choose(self, event):
@@ -216,6 +222,46 @@ class NearPerson(unittest.TestCase):
         px, py = true_transform(0.5, 0.7)
         # 停靠點在傷患和地板中央的連線上
         self.assertAlmostEqual((x - px) * (cy - py) - (y - py) * (cx - px), 0.0, places=2)
+
+
+class NoObservationPoint(unittest.TestCase):
+    """座標模式下，區域的觀察點不在 Temi 上時不去觀察點，停在原地。"""
+
+    def make(self, app):
+        return NearPersonDispatch(floor_map(), app, FixedPlanner(), known_locations=app.locations())
+
+    def test_blocked_path_stops_in_place(self):
+        app = FakeApp(position_error=TemiAppError("Temi 導航中止：前方有障礙物"))
+        d = self.make(app)
+        self.assertFalse(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual([call[0] for call in app.calls], ["position"] * 3 + ["stop"])
+
+    def test_still_goes_next_to_the_person(self):
+        app = FakeApp()
+        d = self.make(app)
+        self.assertTrue(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual([call[0] for call in app.calls], ["position"])
+
+    def test_unknown_fall_position_does_not_move(self):
+        app = FakeApp()
+        d = self.make(app)
+        label = d.choose(event_at(None, None))
+        self.assertFalse(d.go_to(label, 60))
+        self.assertEqual(app.calls, [])
+
+    def test_known_observation_point_is_still_used(self):
+        app = FakeApp(position_error=TemiAppError("Temi 導航中止：前方有障礙物"))
+        d = NearPersonDispatch(floor_map(), app, FixedPlanner(), known_locations=["VR"])
+        self.assertTrue(d.go_to(d.choose(event_at(0.5, 0.7)), 60))
+        self.assertEqual(app.calls[-1], ("location", "vr"))
+
+    def test_startup_only_warns_about_missing_location(self):
+        from fall_response.main import check_fallback_locations
+
+        with self.assertLogs(level="WARNING") as logs:
+            known = check_fallback_locations(FakeApp(), {"zone 1"})
+        self.assertEqual(known, ["home base", "討論區1"])
+        self.assertIn("zone 1", logs.output[0])
 
 
 class ClickToGo(unittest.TestCase):
