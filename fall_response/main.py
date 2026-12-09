@@ -87,17 +87,20 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--near-person",
         action="store_true",
-        help="派 Temi 停到傷患旁（依地圖座標），到不了時改去觀察點；只能搭配 --robot app，需要先量測地板座標",
+        help="派 Temi 停到傷患旁（依地圖座標）；到不了時，Temi 上有區域的觀察點就改去那裡，沒有就停在原地。只能搭配 --robot app，需要先量測地板座標",
     )
     parser.add_argument("--floor-map", default=str(DEFAULT_FLOOR_MAP), help="地板座標設定檔（--near-person 使用）")
     return parser.parse_args()
 
 
-def build_incidents(args: argparse.Namespace, zones=(), robot=None, floor_map=None) -> IncidentManager:
+def build_incidents(
+    args: argparse.Namespace, zones=(), robot=None, floor_map=None, known_locations=None
+) -> IncidentManager:
     """組裝事件流程。語音、肢體、通知完成後，在這裡替換掉模擬版本。
 
     robot 可傳入已在啟動時檢查過的 TemiAppController。
-    floor_map 有值且使用 --robot app 時，改為派 Temi 停到傷患旁。
+    floor_map 有值且使用 --robot app 時，改為派 Temi 停到傷患旁；known_locations 是 Temi 上
+    實際存在的地點，不在其中的觀察點不會去，到不了傷患旁時 Temi 停在原地。
     """
     observation = observation_zones(zones)
     voice = VoiceLayer(SimulatedVoiceClient(args.simulate_voice_response), args.language)
@@ -113,7 +116,7 @@ def build_incidents(args: argparse.Namespace, zones=(), robot=None, floor_map=No
         planner = ZonePlanner(zones, fallback)
     if floor_map is not None and args.robot == "app":
         # 同一個物件同時負責選位置和派遣：算出傷患旁的座標，到不了時改去上面選的觀察點
-        planner = robot = NearPersonDispatch(floor_map, robot, planner)
+        planner = robot = NearPersonDispatch(floor_map, robot, planner, known_locations=known_locations)
     return IncidentManager(planner, robot, voice, body, SimulatedNotifier(), log_path=DEFAULT_LOG)
 
 
@@ -126,6 +129,19 @@ def load_near_person_map(args: argparse.Namespace):
         raise ValueError(f"地板座標尚未量好（{args.floor_map}），請先執行 python -m fall_response.floor_map")
     floor_map.homography()  # 點排成一直線等問題在這裡就會報錯
     return floor_map
+
+
+def check_fallback_locations(robot, locations) -> list:
+    """--near-person 用：觀察點只是備用，Temi 上沒有也只警告。回傳 Temi 上實際存在的地點。"""
+    available = robot.locations()  # 連不上 App 時在這裡報錯
+    known = {name.lower() for name in available}
+    missing = [name for name in sorted(locations) if name.lower() not in known]
+    if missing:
+        logging.warning(
+            "Temi 上沒有地點：%s。派到傷患旁失敗時不會改去觀察點，Temi 會停在原地並回報無法到場",
+            "、".join(missing),
+        )
+    return available
 
 
 def check_near_person_app(robot, floor_map) -> None:
@@ -345,6 +361,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     robot = None
     floor_map = None
+    known_locations = None
     try:
         zones = load_zones(args.zones)
         locations = {zone.location for zone in observation_zones(zones)}
@@ -353,11 +370,13 @@ def main() -> None:
         if args.robot == "app":
             if not args.temi_app_url:
                 raise ValueError("使用 --robot app 時要加上 --temi-app-url，例如 --temi-app-url http://TemiIP:8080")
-            # 先確認 App 連得上，所有觀察點也都存在 Temi 上
+            # 先確認 App 連得上；固定地點模式下所有觀察點都要存在 Temi 上，座標模式只警告
             robot = TemiAppController(args.temi_app_url)
-            robot.prepare(sorted(locations))
             if floor_map is not None:
+                known_locations = check_fallback_locations(robot, locations)
                 check_near_person_app(robot, floor_map)
+            else:
+                robot.prepare(sorted(locations))
     except (TemiAppError, ValueError) as error:
         logging.error("%s", error)
         raise SystemExit(1)
@@ -373,7 +392,7 @@ def main() -> None:
         detector, interval, idle_interval = build_detector(args)
         logging.info("關節點辨識間隔：%.1f 秒（沒看到人時 %.1f 秒）", interval, idle_interval or interval)
         callback = None if args.no_display else make_monitor_callback(zones=zones, detector=detector)
-        incidents = build_incidents(args, zones, robot, floor_map)
+        incidents = build_incidents(args, zones, robot, floor_map, known_locations)
         gate = build_motion_gate(args, idle_interval)
         if gate is not None:
             logging.info("畫面沒人時只檢查有沒有動靜，有動靜才辨識關節點")

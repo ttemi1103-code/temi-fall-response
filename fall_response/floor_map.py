@@ -16,7 +16,7 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Sequence, Union
+from typing import Callable, Iterable, Optional, Sequence, Union
 
 logger = logging.getLogger(__name__)
 
@@ -207,12 +207,25 @@ class NearPersonDispatch:
 
     算不出傷患位置時，改用 fallback_planner 選的觀察點；派往傷患旁失敗（例如路被擋住）時，
     先換其他角度靠近傷患，都不行才在剩下的時間內改去該觀察點。app 是 TemiAppController。
+
+    known_locations 是 Temi 上實際存在的地點名稱；有傳入時，不在其中的觀察點不會去，
+    改為讓 Temi 停在原地並回報無法到場（流程會直接撥打）。None 代表不檢查。
     """
+
+    STAY = "原地（沒有可用的觀察點）"
 
     confirms_arrival = True
 
-    def __init__(self, floor_map: FloorMap, app, fallback_planner, clock: Callable[[], float] = time.monotonic):
+    def __init__(
+        self,
+        floor_map: FloorMap,
+        app,
+        fallback_planner,
+        clock: Callable[[], float] = time.monotonic,
+        known_locations: Optional[Iterable[str]] = None,
+    ):
         self._floor_map = floor_map
+        self._known = None if known_locations is None else {name.lower() for name in known_locations}
         self._homography = floor_map.homography()
         self._app = app
         self._fallback_planner = fallback_planner
@@ -220,17 +233,25 @@ class NearPersonDispatch:
         self._pending: Optional[tuple[str, list[MapTarget], str]] = None
 
     def choose(self, event) -> str:
-        fallback = self._fallback_planner.choose(event)
+        fallback = self._usable_fallback(event)
         targets = self._targets_for(event)
         if not targets:
             self._pending = None
+            if fallback is None:
+                logger.warning("不知道傷患位置，也沒有可用的觀察點：Temi 留在原地")
+                return self.STAY
             return fallback
         label = targets[0].label()
         self._pending = (label, targets, fallback)
-        logger.warning("派 Temi 到%s，到不了時改去觀察點「%s」", label, fallback)
+        if fallback is None:
+            logger.warning("派 Temi 到%s，到不了時停在原地", label)
+        else:
+            logger.warning("派 Temi 到%s，到不了時改去觀察點「%s」", label, fallback)
         return label
 
     def go_to(self, location: str, timeout_s: float) -> bool:
+        if location == self.STAY:
+            return False
         pending = self._pending
         if pending is None or pending[0] != location:
             return self._app.go_to(location, timeout_s)
@@ -247,10 +268,32 @@ class NearPersonDispatch:
                 more = "，換個方向靠近" if index + 1 < len(targets) else ""
                 logger.warning("無法到%s（%s）%s", target.label(), error, more)
         remaining = deadline - self._clock()
+        if fallback is None:
+            logger.warning("各方向都到不了傷患旁，Temi 停在原地，回報無法到場")
+            self._stop()
+            return False
         logger.warning("各方向都到不了傷患旁，改去觀察點「%s」", fallback)
         if remaining <= 0:
             return False
         return self._app.go_to(fallback, remaining)
+
+    def _usable_fallback(self, event) -> Optional[str]:
+        """fallback_planner 選的觀察點；Temi 上沒有這個地點（或沒有 planner）時回傳 None。"""
+        if self._fallback_planner is None:
+            return None
+        fallback = self._fallback_planner.choose(event)
+        if self._known is not None and (not fallback or fallback.lower() not in self._known):
+            return None
+        return fallback
+
+    def _stop(self) -> None:
+        stop = getattr(self._app, "stop", None)
+        if stop is None:
+            return
+        try:
+            stop()
+        except Exception as error:
+            logger.warning("無法讓 Temi 停下：%s", error)
 
     def _targets_for(self, event) -> list[MapTarget]:
         target = self._person_on_map(event)
