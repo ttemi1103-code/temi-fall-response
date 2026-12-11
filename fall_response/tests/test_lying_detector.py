@@ -165,6 +165,67 @@ class LyingShapes(unittest.TestCase):
         self.assertEqual(s.events, [])
 
 
+# 側躺、用手肘撐起上半身：只有一邊肩膀抬高，腿往旁邊伸，髖部在身體最下面
+PROPPED_ON_SIDE = make_pose(hip_y=650, angle_deg=50, legs_angle_deg=90, shoulder_half=SHOULDERS)
+
+
+class BodyOnGround(unittest.TestCase):
+    """老師建議的判斷：肩髖膝踝有多少比例貼近地面。"""
+
+    def ratio(self, pose, config=LyingConfig()):
+        from fall_response.lying_detector import ground_ratio
+
+        return ground_ratio(pose, config)
+
+    def test_standing_has_only_legs_near_the_ground(self):
+        self.assertEqual(self.ratio(STANDING_REAL), 0.5)
+
+    def test_sitting_on_floor_keeps_both_shoulders_up(self):
+        for pose in (SIT_LEGS_OUT, SIT_LEAN_BACK_LEGS_OUT, SIT_CROSS_LEGGED):
+            self.assertEqual(self.ratio(pose), 0.75)
+            self.assertFalse(LyingDetector().is_lying(pose))
+
+    def test_lying_flat_is_all_on_the_ground(self):
+        self.assertEqual(self.ratio(LYING), 1.0)
+
+    def test_propped_on_side_is_caught_by_ground_ratio(self):
+        """角度不到 60 度、髖部在最下面，原本三種判斷都不算躺著。"""
+        from fall_response.lying_detector import lying_cues
+
+        self.assertLess(PROPPED_ON_SIDE.torso_angle_deg, 60)
+        cues = lying_cues(PROPPED_ON_SIDE, LyingConfig())
+        self.assertEqual(cues.reason, "ground")
+        self.assertEqual(cues.ground_ratio, 0.875)
+        s = Samples().hold(7.5, PROPPED_ON_SIDE)
+        self.assertEqual(len(s.events), 1)
+
+    def test_propped_on_side_on_sofa_is_not_a_fall(self):
+        s = Samples(on_floor=False).hold(30.0, PROPPED_ON_SIDE)
+        self.assertEqual(s.events, [])
+
+    def test_too_few_visible_joints_are_not_used(self):
+        from dataclasses import replace
+
+        from fall_response.lying_detector import GROUND_POINTS
+
+        hidden = list(PROPPED_ON_SIDE.landmarks)
+        for index in GROUND_POINTS[4:7]:  # 膝蓋、一邊腳踝被擋住
+            hidden[index] = replace(hidden[index], visibility=0.0)
+        pose = replace(PROPPED_ON_SIDE, landmarks=tuple(hidden))
+        self.assertIsNone(self.ratio(pose))
+
+    def test_thresholds_come_from_config(self):
+        self.assertEqual(self.ratio(SIT_LEGS_OUT, LyingConfig(ground_height=1.2)), 1.0)
+        detector = LyingDetector(LyingConfig(ground_ratio=0.9))
+        self.assertFalse(detector.is_lying(PROPPED_ON_SIDE))
+
+    def test_command_line_flag(self):
+        from fall_response.main import lying_config
+
+        args = CommandLine.args(None, "--ground-ratio", "0.7")
+        self.assertEqual(lying_config(args).ground_ratio, 0.7)
+
+
 FAST = 0.2  # 有動靜時每 0.2 秒辨識一次
 
 
@@ -490,6 +551,7 @@ class CommandLine(unittest.TestCase):
         self.assertIn("lying: YES (short)", lines)
         self.assertTrue(any(line.startswith("torso/shoulder: 0.64 (short <= 0.90)") for line in lines))
         self.assertTrue(any(line.startswith("drop: 0.00 (fast >= 1.50)") for line in lines))
+        self.assertIn("on ground: 0.50 (ground >= 0.80)", lines)
 
     def test_screen_shows_lying_thresholds_from_config(self):
         from fall_response.fall_detector import FallUpdate
