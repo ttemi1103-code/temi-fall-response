@@ -8,6 +8,11 @@
      （hip_position <= hip_position_max）。腿伸直坐在地上時外框也很寬，但髖部在最下面，所以不算。
    - short：朝鏡頭方向躺（頭在遠處、腳在近處）時，從鏡頭看身體幾乎是直的，但軀幹被壓短，
      肩寬卻不變，所以「軀幹長度/肩寬 <= short_torso_ratio」且髖部不在最下面就算躺著。
+   - ground（老師建議的「身體有多少比例在地上」）：肩、髖、膝、腳踝 8 個關節點中，
+     有幾成貼近地面（離身體最低點不超過 ground_height 倍身體尺寸）。
+     >= ground_ratio（預設 0.8，8 點中 7 點）就算躺著。坐著時兩個肩膀都離地面很高，所以不算；
+     側躺用手肘撐起、只有一邊肩膀抬高時仍算躺著（這種姿勢髖部在最下面，flat 會漏掉）。
+     只用已經算好的關節點座標，不會多跑 MediaPipe。
 2. 在地上：髖部在地面區域內（由呼叫端依框選的區域判斷；沒有框選時整個畫面都算地面），
    躺在沙發、床上不算。
 3. 時間：兩個條件連續成立 lying_seconds 秒（預設 5 秒）就判定。
@@ -26,7 +31,10 @@ from datetime import datetime, timedelta
 from typing import Optional, Sequence, Union
 
 from .fall_detector import FallState, FallUpdate
-from .models import FallEvent, LEFT_SHOULDER, MIN_VISIBILITY, RIGHT_SHOULDER, Pose
+from .models import FallEvent, LEFT_KNEE, LEFT_SHOULDER, MIN_VISIBILITY, RIGHT_KNEE, RIGHT_SHOULDER, TORSO_POINTS, Pose
+
+LEFT_ANKLE, RIGHT_ANKLE = 27, 28
+GROUND_POINTS = TORSO_POINTS + (LEFT_KNEE, RIGHT_KNEE, LEFT_ANKLE, RIGHT_ANKLE)
 
 
 @dataclass(frozen=True)
@@ -35,6 +43,9 @@ class LyingConfig:
     flat_aspect: float = 1.0  # 身體外框寬/高 >= 這個值算「身體是橫的」
     hip_position_max: float = 0.75  # 髖部在身體外框中由上往下的位置（0 最上、1 最下）；坐在地上約 0.9 以上
     short_torso_ratio: float = 0.9  # 軀幹長度/肩寬 <= 這個值算「軀幹被壓短」（朝鏡頭方向躺）；站著約 1.3～1.5
+    ground_ratio: float = 0.8  # 肩髖膝踝貼近地面的比例 >= 這個值算躺著；站著約 0.5、坐著約 0.75
+    ground_height: float = 0.6  # 離身體最低點不超過幾倍身體尺寸算「貼近地面」；坐著時肩膀約 1 倍
+    ground_min_joints: int = 6  # 肩髖膝踝至少看得到幾個點才計算比例
     lying_seconds: float = 5.0  # 躺在地上多久判定；可用 --lying-seconds 調整，之後要用實拍校正
     lost_reset_s: float = 15.0  # 躺地計時中看不到人超過多久就重新計時
     drop_speed: float = 1.5  # 肩或髖往下掉多快算快速掉落（身體尺寸/秒）
@@ -54,7 +65,8 @@ class LyingCues:
     hip_position: float  # 0 最上、1 最下；腿看不到時不採用
     torso_ratio: float  # 軀幹長度/肩寬
     legs_visible: bool
-    reason: str  # "angle"、"flat"、"short"，不是躺著時為 ""
+    reason: str  # "angle"、"flat"、"short"、"ground"，不是躺著時為 ""
+    ground_ratio: Optional[float] = None  # 肩髖膝踝貼近地面的比例；看得到的點太少時為 None
 
     @property
     def lying(self) -> bool:
@@ -91,6 +103,21 @@ def hip_position(pose: Pose) -> float:
     return (pose.hip_mid[1] - top) / max(bottom - top, 1.0)
 
 
+def ground_ratio(pose: Pose, config: "LyingConfig") -> Optional[float]:
+    """肩、髖、膝、腳踝中有幾成貼近地面（老師建議的「身體跌落在地上的比例」）。
+
+    鏡頭看不出真正的離地高度，所以用畫面上身體最低的關節點當地面，
+    離它不超過 ground_height 倍身體尺寸的點算貼近地面。身體尺寸用 body_scale()，
+    不受遠近影響。看得到的點少於 ground_min_joints 時回傳 None（不採用）。
+    """
+    ys = [pose.landmarks[i].y for i in GROUND_POINTS if pose.visible(i)]
+    if len(ys) < config.ground_min_joints:
+        return None
+    ground = max(ys)  # 畫面 y 往下增加，最大的就是最低點
+    limit = config.ground_height * body_scale(pose)
+    return sum(1 for y in ys if ground - y <= limit) / len(ys)
+
+
 def lying_cues(pose: Pose, config: "LyingConfig") -> LyingCues:
     angle = pose.torso_angle_deg
     aspect = pose.aspect_ratio
@@ -99,15 +126,18 @@ def lying_cues(pose: Pose, config: "LyingConfig") -> LyingCues:
     ratio = pose.torso_length / max(width, 1.0)
     legs = pose.legs_visible
     hips_not_lowest = legs and hips <= config.hip_position_max
+    ground = ground_ratio(pose, config)
     if angle >= config.lying_angle_deg:
         reason = "angle"
     elif hips_not_lowest and aspect >= config.flat_aspect:
         reason = "flat"
     elif hips_not_lowest and ratio <= config.short_torso_ratio and angle < 120:
         reason = "short"
+    elif ground is not None and ground >= config.ground_ratio:
+        reason = "ground"
     else:
         reason = ""
-    return LyingCues(angle, aspect, hips, ratio, legs, reason)
+    return LyingCues(angle, aspect, hips, ratio, legs, reason, ground)
 
 
 @dataclass

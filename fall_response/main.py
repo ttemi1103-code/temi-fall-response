@@ -61,6 +61,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--short-torso", type=float, help="軀幹長度/肩寬低於多少算朝鏡頭方向躺；預設 0.9"
     )
+    parser.add_argument(
+        "--ground-ratio", type=float, help="肩髖膝踝有幾成貼近地面算躺著（老師建議的身體在地上比例）；預設 0.8"
+    )
     parser.add_argument("--drop-speed", type=float, help="肩或髖往下掉多快算快速掉落（身體尺寸/秒）；預設 1.5")
     parser.add_argument(
         "--fast-interval",
@@ -174,6 +177,7 @@ LYING_FLAGS = {
     "flat_aspect": "flat_aspect",
     "hip_position": "hip_position_max",
     "short_torso": "short_torso_ratio",
+    "ground_ratio": "ground_ratio",
     "drop_speed": "drop_speed",
 }
 
@@ -218,6 +222,7 @@ def monitor_lines(pose, update, detector=None) -> list[str]:
         cues = status.cues if status is not None else lying_cues(pose, config)
         drop = status.drop_speed if status is not None else update.descent_speed
         legs = f"{cues.hip_position:.2f}" if cues.legs_visible else "no legs"
+        ground = f"{cues.ground_ratio:.2f}" if cues.ground_ratio is not None else "too few joints"
         required = f"fall >= {config.lying_seconds:.0f}"
         if status is not None and status.fast_drop:
             required = f"fall >= {config.fast_lying_seconds:.0f}, fast drop"
@@ -227,6 +232,7 @@ def monitor_lines(pose, update, detector=None) -> list[str]:
             f"aspect: {cues.aspect:.2f} (flat >= {config.flat_aspect:.2f})",
             f"hip pos: {legs} (lying <= {config.hip_position_max:.2f})",
             f"torso/shoulder: {cues.torso_ratio:.2f} (short <= {config.short_torso_ratio:.2f})",
+            f"on ground: {ground} (ground >= {config.ground_ratio:.2f})",
             f"drop: {drop:.2f} (fast >= {config.drop_speed:.2f})",
             f"on floor: {update.floor_down_s:.0f}s ({required})",
         ]

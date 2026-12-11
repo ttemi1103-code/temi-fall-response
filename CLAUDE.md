@@ -27,7 +27,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 | `models.py` | 共用資料：`Frame`、`Landmark`、`Pose`、`FallEvent`，以及關節點編號 | 無 |
 | `video_input.py` | 鏡頭、串流網址、影片檔；即時來源只留最新畫面並自動重連 | models、cv2 |
 | `pose_estimator.py` | MediaPipe Pose Landmarker，回傳像素座標的 `Pose`；`estimate_all()` 回傳最多 `num_poses` 人 | models、mediapipe、cv2 |
-| `lying_detector.py` | 預設的躺地判定 `LyingDetector`（`lying_cues()`：角度、外框寬高比＋髖部位置、軀幹/肩寬；在地上連續 `lying_seconds` 秒，快速掉落後 `fast_lying_seconds` 秒），門檻在 `LyingConfig`；`update_poses()` 同時追蹤多人；介面和 `FallDetector` 相同 | fall_detector、models |
+| `lying_detector.py` | 預設的躺地判定 `LyingDetector`（`lying_cues()`：角度、外框寬高比＋髖部位置、軀幹/肩寬、肩髖膝踝貼地比例；在地上連續 `lying_seconds` 秒，快速掉落後 `fast_lying_seconds` 秒），門檻在 `LyingConfig`；`update_poses()` 同時追蹤多人；介面和 `FallDetector` 相同 | fall_detector、models |
 | `fall_detector.py` | 舊版跌倒狀態機（`--detector motion`），門檻在 `FallConfig`；`FallState`、`FallUpdate` 兩種判定共用 | models |
 | `incident.py` | 應變流程、逾時保護、`build_summary()`、JSONL 紀錄，以及各介面的 `Protocol` 與模擬版本 | models |
 | `response_layers.py` | `VoiceLayer`（轉接語音組）與 `SimulatedVoiceClient` | incident |

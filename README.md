@@ -119,7 +119,7 @@ python -m fall_response.main --source 0
 | 不開預覽視窗 | 在指令最後加上 `--no-display` |
 | 改變取樣間隔（秒） | 加上 `--interval 2 --idle-interval 4` |
 | 改變躺地幾秒判定（秒） | 加上 `--lying-seconds 8`；快速掉落後的判定秒數用 `--fast-lying-seconds 3` |
-| 調整「躺著」的門檻 | 加上 `--lying-angle 55`、`--flat-aspect 1.2`、`--hip-position 0.7`、`--short-torso 0.8`（意思見「畫面上的數值」） |
+| 調整「躺著」的門檻 | 加上 `--lying-angle 55`、`--flat-aspect 1.2`、`--hip-position 0.7`、`--short-torso 0.8`、`--ground-ratio 0.9`（意思見「畫面上的數值」） |
 | 調整快速掉落門檻 | 加上 `--drop-speed 2` |
 | 有動靜時不加快辨識 | 加上 `--fast-interval 0`（電腦太慢時使用，快速掉落就不會縮短判定時間） |
 | 最多同時辨識幾個人 | 加上 `--max-people 5`（預設 3；改成 1 就只看一個人） |
@@ -137,14 +137,15 @@ python -m fall_response.main --source 0
 | `peak descent` | 最近 5 秒的最高下降速度 |
 | `FPS` | 每秒處理的畫面張數，太低時較難抓到快速摔倒 |
 | `on floor` | 已躺在地上幾秒；躺地判定達 5 秒就判定（有快速掉落時 2 秒，會顯示 `fast drop`），舊版要在框選區域內達 30 秒 |
-| `lying` | 躺地判定：這個人現在算不算躺著，括號內是符合哪一項（`angle`、`flat`、`short`） |
+| `lying` | 躺地判定：這個人現在算不算躺著，括號內是符合哪一項（`angle`、`flat`、`short`、`ground`） |
 | `aspect` | 躺地判定：身體外框的寬/高 |
 | `hip pos` | 躺地判定：髖部在身體外框由上往下的位置，0 是最上面、1 是最下面；站著、躺著約 0.5，坐在地上約 0.9。腿沒入鏡時顯示 `no legs` |
 | `torso/shoulder` | 躺地判定：軀幹長度除以肩寬；站著約 1.3～1.5，朝鏡頭方向躺時軀幹被壓短，會低於 0.9 |
+| `on ground` | 躺地判定：肩、髖、膝、腳踝貼近地面的比例；站著約 0.5、坐在地上約 0.75、躺著接近 1。看得到的點少於 6 個時顯示 `too few joints` |
 | `drop` | 躺地判定：肩或髖往下掉的速度（身體尺寸/秒），快速跌倒通常超過 1.5 |
 | `people` | 畫面上有 2 個人以上時出現；文字顯示最接近判定的那個人（綠色骨架），其他人是淺藍色骨架 |
 
-`descent`、`ratio`、`peak descent` 只在 `--detector motion` 時出現；`lying`、`aspect`、`hip pos`、`torso/shoulder`、`drop` 只在躺地判定時出現。現場調門檻時，可以讓人用各種姿勢躺、坐，看這些數值落在哪裡，再用上面的指令調整。
+`descent`、`ratio`、`peak descent` 只在 `--detector motion` 時出現；`lying`、`aspect`、`hip pos`、`torso/shoulder`、`on ground`、`drop` 只在躺地判定時出現。現場調門檻時，可以讓人用各種姿勢躺、坐，看這些數值落在哪裡，再用上面的指令調整。
 
 每次判定跌倒的結果會寫入 `fall_response/logs/incidents.jsonl`，不會儲存影像。
 
@@ -158,6 +159,7 @@ python -m fall_response.main --source 0
   - `angle`：軀幹與垂直線夾角至少 60 度（`--lying-angle`）。
   - `flat`：身體外框寬/高至少 1.0（`--flat-aspect`），而且髖部不在身體最下面（`hip pos` 不超過 0.75，`--hip-position`）。腿伸直坐在地上時外框也很寬，但髖部在最下面，所以不算。
   - `short`：朝鏡頭方向躺（頭在遠處、腳在近處）時，從鏡頭看身體幾乎是直的，角度很小，但軀幹被壓短、肩寬不變。軀幹長度/肩寬低於 0.9（`--short-torso`），而且髖部不在最下面，就算躺著。
+  - `ground`（老師建議的「身體有多少比例在地上」）：肩、髖、膝、腳踝 8 個關節點中，離身體最低點不超過 0.6 倍身體尺寸的點算「貼近地面」，比例至少 0.8（8 點中 7 點，`--ground-ratio`）就算躺著。站著約 0.5，坐在地上兩個肩膀都抬高約 0.75，所以不算；側躺用手肘撐起、只有一邊肩膀抬高仍算躺著。畫面上的 `on ground` 是這個比例。只用已算好的關節點座標，不增加 MediaPipe 的運算量。
 - **在地上：** 有框選區域時，依「跌倒區域與觀察點」的規則判斷，沙發、床不算地面；沒有框選時整個畫面都算地面。
 - **判定：** 兩個條件連續成立 5 秒就判定（`--lying-seconds` 可調）。起身或坐起來會重新計時；被家具擋住時繼續計時，但超過 15 秒都看不到人就重新計時。判定後要先看到人不是躺著，才會再次計時。
 - **快速掉落：** 躺下前 3 秒內，肩或髖往下掉的速度超過每秒 1.5 個身體尺寸（`--drop-speed`），只要躺地 2 秒就判定（`--fast-lying-seconds`）。沒有快速掉落（慢慢滑倒、被發現時已經躺著）照原本 5 秒判定。
