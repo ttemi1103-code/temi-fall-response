@@ -17,3 +17,6 @@ fall_response/logs/
 .env
 auth.py
 temi_config.json
+
+# 鏡頭對位用的標準畫面（現場照片），只留在自己電腦
+*_reference.jpg
