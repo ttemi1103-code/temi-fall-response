@@ -34,6 +34,7 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 | `temi_app.py` | `TemiAppController`：透過 Temi 上的 Java App（HTTP）派遣並等待抵達；App 端程式在 `temi_app/FallResponseServer.java` | 只用標準函式庫（urllib） |
 | `zones.py` | 跌倒區域 `Zone`（`floor=False` 為沙發、床等不是地面的區域）、`ZonePlanner`（依跌倒位置選觀察點）、框選區域工具 | overlay、video_input |
 | `floor_map.py` | `Homography`（畫面比例 → 地圖座標）、`standoff_target()`、`NearPersonDispatch`（派到傷患旁，失敗改去觀察點）、量測地板座標工具；Java 端在 `temi_app/FallResponseServer.java` | temi_app、zones（量測工具才用到） |
+| `alignment.py` | 鏡頭對位：存標準畫面、ORB 特徵比對算平移／旋轉／縮放（`Alignment.aligned` 門檻在模組常數）、疊圖對位工具；`check_frames()` 在 `main`、`floor_map` 啟動時比對第一張畫面，只記錄警告 | cv2、numpy（函式內匯入）、overlay、video_input、zones（對位工具才用到） |
 | `overlay.py` | 預覽畫面的中文文字與區域框 | cv2、Pillow |
 | `motion_gate.py` | `MotionGate`：畫面沒人時用縮圖相減判斷有沒有動靜，決定要不要跑 MediaPipe，門檻在 `MotionConfig` | numpy（函式內匯入） |
 | `app.py` | 主迴圈 `FallMonitorApp`，`sample_interval_s`／`idle_interval_s` 控制多久辨識一次關節點，`fast_interval_s` 是有動靜時的短間隔，`motion_gate` 控制沒人時要不要辨識 | fall_detector、incident、zones |
@@ -77,7 +78,8 @@ VideoSource → PoseEstimator → LyingDetector ─(FallEvent)→ IncidentManage
 - **沒人時的動靜檢查：** lying 模式預設啟用 `MotionGate`（`--no-motion-gate` 關閉）。只在上一次沒看到人且偵測器為 `MONITORING` 時使用，躺地計時中照常辨識；剛有動靜立刻辨識，動靜後 `hold_s` 秒內每 `idle_interval_s` 秒辨識一次，否則每 `max_idle_s` 秒強制辨識一次。`Frame.image` 不是 numpy 影像時一律辨識。
 - **地面區域：** `update(pose, timestamp, on_floor)` 的 `on_floor` 由 `FallMonitorApp` 依 `floor_zones`（即 `zones.json` 的區域）和 `zones.hips_on_floor()` 計算：有 `floor=False` 的區域時整個畫面都算地面、只排除這些區域，否則只有跌倒區域算地面；沒有傳入區域時傳 `None`，`LyingDetector` 視整個畫面為地面，`FallDetector` 視為不在地面（「在地上停留過久」不會觸發）。`ZonePlanner` 和啟動檢查只用 `observation_zones()`，不會派 Temi 到 `floor=False` 的區域。
 - **派到傷患旁：** `NearPersonDispatch` 同時當 `planner` 和 `robot` 傳給 `IncidentManager`，所以不用改流程：`choose()` 回傳「傷患旁 (x=…, y=…, yaw=…)」並記住對應座標，`go_to()` 收到這個名稱就呼叫 `TemiAppController.go_to_position()`，失敗時在剩餘時間內改去觀察點。啟動時觀察點不在 Temi 上只會警告（固定地點模式仍會中止），這時派到傷患旁失敗或不知道傷患位置，Temi 停在原地、`go_to()` 回傳 `False`，流程直接撥打。`floor_map.json` 的影像座標是畫面比例，地圖座標是公尺；`yaw` 單位（弧度）尚待實機確認。任何事件送出後，要先看到人站直才會重新計時，這個狀態不會被 `reset()` 清掉。
-- **隱私：** 系統不儲存影像。`fall_response/logs/`、模型檔（`*.task`）和影片都已列在 `.gitignore`，不要上傳。
+- **鏡頭對位：** 標準畫面是 `reference_for(floor_map 路徑)`，預設 `floor_map_reference.jpg`，每份地板座標檔一張。比對失敗或出錯只記錄警告，不能中斷偵測。
+- **隱私：** 系統不儲存偵測時的影像；唯一的例外是使用者手動存的對位標準畫面（應在現場無人時拍），`*_reference.jpg` 已列在 `.gitignore`。`fall_response/logs/`、模型檔（`*.task`）和影片都已列在 `.gitignore`，不要上傳。
 
 ## 協作規範
 
@@ -102,7 +104,8 @@ python -m fall_response.zones --source 0                       # 框選跌倒區
 python -m fall_response.temi_app --url http://TemiIP:8080 --list   # 列出 Temi App 上的地點，不會移動 Temi
 python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080  # 透過 Java App 派遣
 python -m fall_response.temi_app --url http://TemiIP:8080 --position    # 讀 Temi 地圖座標，不會移動
-python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080  # 量測地板座標
+python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080  # 量測地板座標（r 存對位標準畫面）
+python -m fall_response.alignment --source 0                    # 鏡頭對位：標準畫面輪廓疊在即時畫面上
 python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080 --near-person  # 派到傷患旁
 ```
 
