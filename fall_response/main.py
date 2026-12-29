@@ -8,6 +8,7 @@ import time
 from collections import deque
 from pathlib import Path
 
+from .alignment import check_frames, reference_for
 from .app import FallMonitorApp
 from .fall_detector import FallDetector, FallState
 from .lying_detector import LyingConfig, LyingDetector, lying_cues
@@ -409,7 +410,8 @@ def main() -> None:
             motion_gate=gate,
             fast_interval_s=fast_interval,
         )
-        app.run(source.frames(), callback)
+        # 有標準畫面時，先比對第一張畫面，鏡頭被移動過就警告（不影響偵測）
+        app.run(check_frames(source.frames(), reference_for(args.floor_map)), callback)
     except KeyboardInterrupt:
         logging.info("使用者中止")
     finally:

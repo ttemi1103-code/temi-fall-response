@@ -21,7 +21,7 @@ from typing import Callable, Iterable, Optional, Sequence, Union
 logger = logging.getLogger(__name__)
 
 DEFAULT_FLOOR_MAP = Path(__file__).resolve().parent.parent / "floor_map.json"
-SETUP_WINDOW = "Floor Map (left: add/go, right: check, g: go mode, z: undo, q: quit)"
+SETUP_WINDOW = "Floor Map (left: add/go, right: check, g: go mode, r: save reference, z: undo, q: quit)"
 MIN_POINTS = 4
 # 派往傷患旁被擋住（Temi 回報中止）時，依序換從這些角度靠近，都不行才改去觀察點
 APPROACH_ANGLES_DEG = (0.0, 60.0, -60.0)
@@ -334,11 +334,14 @@ def setup(source: str, path: Path, app=None) -> None:
     """在畫面上點地板標記點；有連 Temi App 時，同時記下 Temi 目前的地圖座標。"""
     import cv2
 
+    from .alignment import check_once, reference_for, save_reference
     from .overlay import draw_texts
     from .video_input import VideoSource, parse_source
     from .zones import setup_frames
 
     floor_map = load_floor_map(path) or FloorMap()
+    reference_path = reference_for(path)
+    checked = False
     clicks = {"add": None, "check": None}
     go_mode = False
     go_target: Optional[tuple[int, int]] = None
@@ -352,6 +355,8 @@ def setup(source: str, path: Path, app=None) -> None:
     print("把 Temi 停在地板上的標記點，再用滑鼠左鍵點畫面上 Temi 底部的中心，就會記下一組座標並自動儲存。")
     print("至少要 4 個點，分散在地板的四個角落，不要排成一直線。")
     print("滑鼠右鍵：顯示該點換算後的地圖座標，用來檢查。z：移除上一個點。關閉視窗或按 q 結束。")
+    print("r：把目前畫面存成鏡頭對位用的標準畫面（Temi 和人都不要在畫面裡），之後用 python -m fall_response.alignment 對位。")
+    print(f"標準畫面存在 {reference_for(path)}")
     if app is None:
         print("沒有加 --temi-app-url，只會記下畫面位置，地圖座標要自己填進設定檔的 map 欄位。")
     else:
@@ -366,6 +371,10 @@ def setup(source: str, path: Path, app=None) -> None:
                 cv2.setMouseCallback(SETUP_WINDOW, on_mouse)
                 window_ready = True
             height, width = frame.image.shape[:2]
+            if not checked:
+                checked = True
+                if check_once(frame.image, reference_path) is None and not reference_path.exists():
+                    print("還沒有標準畫面：量測前先清空畫面按 r 存一張，下次實驗才能把鏡頭對回同一個位置。")
 
             if clicks["add"] and go_mode:
                 x, y = clicks["add"]
@@ -422,6 +431,9 @@ def setup(source: str, path: Path, app=None) -> None:
                     print("點哪裡就去哪裡：用左鍵點地板" if go_mode else "回到量測模式")
             elif key in (ord("w"), ord("a"), ord("d"), ord("x")) and app is not None:
                 nudge(app, chr(key))
+            elif key == ord("r"):
+                save_reference(reference_path, frame.image)
+                print(f"已存成標準畫面：{reference_path}")
             elif key == ord("z") and floor_map.points:
                 floor_map.points.pop()
                 save_floor_map(path, floor_map)

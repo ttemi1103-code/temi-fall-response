@@ -116,6 +116,7 @@ python -m fall_response.main --source 0
 | 偵測到跌倒時真的派遣 Temi 到觀察點 | `python -m fall_response.main --source 0 --robot app --temi-app-url http://TemiIP:8080`（見「派遣 Temi」） |
 | 量地板座標（點畫面派 Temi） | `python -m fall_response.floor_map --source 0 --temi-app-url http://TemiIP:8080` |
 | 派 Temi 停到傷患旁 | 上面派遣指令最後加上 `--near-person`（要先量好地板座標） |
+| 鏡頭對位（每次實驗前） | `python -m fall_response.alignment --source 手機串流網址`（見「鏡頭對位」） |
 | 不開預覽視窗 | 在指令最後加上 `--no-display` |
 | 改變取樣間隔（秒） | 加上 `--interval 2 --idle-interval 4` |
 | 改變躺地幾秒判定（秒） | 加上 `--lying-seconds 8`；快速掉落後的判定秒數用 `--fast-lying-seconds 3` |
@@ -206,6 +207,7 @@ python -m fall_response.main --source 0
 | `fall_response/temi_app.py` | 透過 Temi 上的 Java App 派遣 Temi，並等待抵達 |
 | `temi_app/` | Temi 上的 Java App：`FallResponseServer.java` 接收派遣指令（地點或座標）並回報導航狀態，由 App 的 `MainActivity` 在 Temi 準備好後啟動 |
 | `fall_response/zones.py` | 跌倒區域判斷、選擇觀察點、框選區域的工具 |
+| `fall_response/alignment.py` | 鏡頭對位：標準畫面疊在即時畫面上，計算鏡頭偏移 |
 | `fall_response/floor_map.py` | 畫面座標轉 Temi 地圖座標、計算傷患旁的停靠點、量測地板座標的工具 |
 | `fall_response/overlay.py` | 預覽畫面上的中文文字與區域框 |
 | `fall_response/app.py`、`main.py` | 主迴圈與命令列入口 |
@@ -323,7 +325,25 @@ python -m fall_response.main --source 手機串流網址 --robot app --temi-app-
 python -m fall_response.main --source 手機串流網址 --robot app --temi-app-url http://TemiIP:8080 --near-person
 ```
 
-量測結果存在 `floor_map.json`，`standoff_m` 可以直接在檔案裡改。鏡頭移動後要重新量。
+量測結果存在 `floor_map.json`，`standoff_m` 可以直接在檔案裡改。鏡頭移動後先用「鏡頭對位」對回原位，對不回去才要重新量。
+
+## 鏡頭對位（每次實驗前）
+
+`floor_map.json`、`zones.json` 都是用畫面位置記錄的，腳架或手機被碰歪一點，換算出的 Temi 座標就會跑掉。這個工具把「標準畫面」的輪廓疊在即時畫面上，調整到重合就代表鏡頭回到量測時的位置。
+
+1. **存標準畫面（只做一次，或重新量地板座標時）：** 現場清空，人和 Temi 都不要在畫面裡。在 `floor_map` 量測視窗按 `r`，或在對位工具按 `s`。圖存在專案資料夾的 `floor_map_reference.jpg`，已列在 `.gitignore`，不會上傳。
+2. **每次實驗前對位：**
+
+   ```powershell
+   python -m fall_response.alignment --source "http://手機IP:4747/video"
+   ```
+
+   洋紅色線是標準畫面的輪廓（門框、桌腳、地上標記）。依畫面上的提示（例如「鏡頭往右轉」「腳架往後移或升高」）微調，直到上方顯示綠色「已對齊，可以開始實驗」（平移不到畫面寬 1%、旋轉不到 0.5°、大小差不到 1%）。按 `m` 改成半透明疊圖，`q` 結束。
+3. **自動檢查：** `main` 和 `floor_map` 啟動時，如果有標準畫面，會比對第一張畫面；鏡頭移動過會在 PowerShell 顯示「鏡頭位置和標準畫面不同」，偵測照常進行。
+
+第二支手機用 `--floor-map floor_map_客廳.json` 量測時，標準畫面是 `floor_map_客廳_reference.jpg`；對位時也加上 `--floor-map floor_map_客廳.json`。
+
+調不回來（例如換了腳架位置）時，重新量地板座標並按 `r` 存新的標準畫面，比用歪掉的舊座標準確。
 
 ## 肢體確認模組串接方式
 
